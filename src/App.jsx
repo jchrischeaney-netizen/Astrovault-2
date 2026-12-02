@@ -1,9 +1,12 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
 import Header from './components/Header.jsx'
 import Gallery from './components/Gallery.jsx'
 import ObservationForm from './components/ObservationForm.jsx'
 import Lightbox from './components/Lightbox.jsx'
 import Stats from './components/Stats.jsx'
+
+// The 3D map pulls in three.js, so only load it when the tab is opened
+const SkyMap = lazy(() => import('./components/skymap/SkyMap.jsx'))
 
 export default function App() {
   const [tab, setTab] = useState('gallery')
@@ -62,6 +65,15 @@ export default function App() {
         )}
         {tab === 'stats' && (
           <Stats observations={observations} />
+        )}
+        {tab === 'map' && (
+          <Suspense fallback={<div className="sm-loading"><span className="spinner" /> Loading the sky…</div>}>
+            <SkyMap
+              observations={observations}
+              loading={loading}
+              onOpenPhotos={(list) => setLightbox({ list, idx: 0 })}
+            />
+          </Suspense>
         )}
       </main>
 

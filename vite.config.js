@@ -4,6 +4,8 @@ import netlify from '@netlify/vite-plugin'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  // The lazily loaded Sky Map chunk (three.js) is ~700 kB before gzip
+  build: { chunkSizeWarningLimit: 800 },
   plugins: [
     react(),
     netlify(),
