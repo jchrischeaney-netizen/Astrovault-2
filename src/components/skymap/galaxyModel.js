@@ -62,7 +62,7 @@ export function buildGalaxy(count = 70000) {
 
   const nBulge = Math.floor(count * 0.16)
   const nArms = Math.floor(count * 0.5)
-  const nSpur = Math.floor(count * 0.04)
+  const nSpur = Math.floor(count * 0.025)
   const nDisk = count - nBulge - nArms - nSpur
 
   // Bulge + bar
@@ -102,10 +102,10 @@ export function buildGalaxy(count = 70000) {
   for (let n = 0; n < nSpur; n++) {
     const t = rand() * 2 - 1
     const phi = Math.PI + t * 0.32
-    const r = 27.3 * Math.exp(-Math.tan(10 * Math.PI / 180) * (phi - Math.PI)) + gauss() * 0.9
+    const r = 27.3 * Math.exp(-Math.tan(10 * Math.PI / 180) * (phi - Math.PI)) + gauss() * 1.4
     const [x, z] = polar(r, phi)
     const hii = rand() < 0.06
-    put(x, gauss() * 0.25, z, hii ? pink : white, hii ? 2 : 0.8 + rand())
+    put(x, gauss() * 0.35, z, (hii ? pink : white).map(v => v * 0.55), hii ? 1.8 : 0.7 + rand() * 0.8)
   }
 
   // Diffuse exponential disk

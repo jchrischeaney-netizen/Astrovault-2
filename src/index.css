@@ -778,3 +778,5 @@ html, body, #root {
   .sm-row-name em { display: none; }
   .sm-scale { margin: 0 66px 6px calc(46% + 10px); }
 }
+.sm-slider { display: inline-flex; align-items: center; gap: 8px; cursor: default; }
+.sm-slider input { width: 92px; accent-color: var(--accent); height: 14px; }

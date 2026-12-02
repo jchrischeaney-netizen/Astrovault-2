@@ -180,6 +180,10 @@ export class SkyMapEngine {
     this.controls.dampingFactor = 0.08
     this.controls.rotateSpeed = 0.6
     this.controls.zoomSpeed = 0.9
+    // Zoom (scroll or pinch) towards the pointer; this also moves the rotation
+    // pivot to the middle of the view, so you rotate around what you're looking at
+    this.controls.zoomToCursor = true
+    this.controls.panSpeed = 1.1
     this.controls.autoRotateSpeed = 0.35
     this.controls.addEventListener('start', () => { this.controls.autoRotate = false; this.anim = null })
     this.orbitState = {
@@ -314,7 +318,10 @@ export class SkyMapEngine {
     // ── Galaxy (linear scale, kly) ──
     const galaxy = new THREE.Scene()
     galaxy.add(bg())
-    const gpts = new THREE.Points(pointsGeometry(gal.positions, gal.colors, gal.sizes), additive(CLOUD_VS, CLOUD_FS, cloudUniforms(0.42)))
+    // Every galaxy-cloud material, with its opacity at brightness 1.0
+    this.galaxyLayers = []
+    const layer = (mat) => { this.galaxyLayers.push({ mat, base: mat.uniforms.uOpacity.value }); return mat }
+    const gpts = new THREE.Points(pointsGeometry(gal.positions, gal.colors, gal.sizes), layer(additive(CLOUD_VS, CLOUD_FS, cloudUniforms(0.42))))
     gpts.frustumCulled = false
     galaxy.add(gpts)
     // Soft diffuse light: every 8th particle drawn large and faint
@@ -326,7 +333,7 @@ export class SkyMapEngine {
         c.set(Array.from(gal.colors.subarray(i * 24, i * 24 + 3), x => x * intensity), i * 3)
         s[i] = 5 * sizeK + (i % 7) * sizeK
       }
-      const mat = additive(CLOUD_VS, CLOUD_FS, cloudUniforms(1, 30))
+      const mat = layer(additive(CLOUD_VS, CLOUD_FS, cloudUniforms(1, 30)))
       const pts = new THREE.Points(pointsGeometry(p, c, s), mat)
       pts.frustumCulled = false
       return pts
@@ -345,7 +352,7 @@ export class SkyMapEngine {
       const r = logR(d * 1000)
       up[i] = x / d * r; up[i + 1] = y / d * r; up[i + 2] = z / d * r
     }
-    const upts = new THREE.Points(pointsGeometry(up, gal.colors, gal.sizes.map(s => s * 0.6)), additive(CLOUD_VS, CLOUD_FS, cloudUniforms(0.07)))
+    const upts = new THREE.Points(pointsGeometry(up, gal.colors, gal.sizes.map(s => s * 0.6)), layer(additive(CLOUD_VS, CLOUD_FS, cloudUniforms(0.07))))
     upts.frustumCulled = false
     universe.add(upts)
     universe.add(glow(up, 0.012, 0.8))
@@ -548,6 +555,25 @@ export class SkyMapEngine {
     for (const o of this.targetObjects || []) if (o.userData.catalogue) o.visible = v
   }
   setShowLabels(v) { this.showLabels = v }
+
+  // 1 = the original look; lower values let the markers stand out
+  setGalaxyBrightness(f) {
+    for (const { mat, base } of this.galaxyLayers) mat.uniforms.uOpacity.value = base * f
+  }
+
+  // Pan mode: one finger / left mouse button moves the view instead of rotating it
+  setPanMode(on) {
+    this.controls.touches.ONE = on ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE
+    this.controls.mouseButtons.LEFT = on ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE
+    this.controls.mouseButtons.RIGHT = on ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN
+  }
+
+  // Move the rotation pivot to a point, keeping the viewing angle, and zoom in a little
+  centreOn(point, zoom = 0.6) {
+    const offset = this.orbitCam.position.clone().sub(this.controls.target)
+    const len = clamp(offset.length() * zoom, this.controls.minDistance, this.controls.maxDistance)
+    this.flyOrbit(point.clone(), point.clone().add(offset.setLength(len)))
+  }
   setShowConstellations(v) { this.showConstellations = v; this.conLines.visible = v }
 
   resetView() {
@@ -668,6 +694,7 @@ export class SkyMapEngine {
   bindPicking() {
     const el = this.renderer.domElement
     let down = null
+    let lastTap = null
     el.addEventListener('pointerdown', e => { if (e.isPrimary) down = { x: e.clientX, y: e.clientY, t: performance.now() } })
     el.addEventListener('pointerup', e => {
       if (!down || !e.isPrimary) return
@@ -689,9 +716,26 @@ export class SkyMapEngine {
         const d = Math.hypot(sx - x, sy - y) + (t.catalogueOnly ? 4 : 0)
         if (d < bestD) { bestD = d; best = t }
       }
+      const now = performance.now()
+      const isDouble = lastTap && now - lastTap.t < 350 && Math.hypot(x - lastTap.x, y - lastTap.y) < 30
+      lastTap = isDouble ? null : { t: now, x, y }
+      if (isDouble && this.mode !== 'sky') {
+        this.centreOn(best ? best.pos[this.mode] : this.pointOnPlane(x, y))
+        return
+      }
       if (best) this.select(best.id, { fly: false })
       else if (this.selectedId) this.select(null, { fly: false })
     })
+  }
+
+  // Where a screen point lands on the galactic plane (or in front of the camera)
+  pointOnPlane(x, y) {
+    const ray = new THREE.Raycaster()
+    ray.setFromCamera(new THREE.Vector2(x / this.width * 2 - 1, -(y / this.height) * 2 + 1), this.orbitCam)
+    const hit = new THREE.Vector3()
+    const dist = this.orbitCam.position.distanceTo(this.controls.target)
+    if (ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit) && hit.distanceTo(this.orbitCam.position) < dist * 4) return hit
+    return ray.ray.at(dist, hit)
   }
 
   // ───────────────────────── Frame ─────────────────────────

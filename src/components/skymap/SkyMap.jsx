@@ -7,10 +7,14 @@ import constellations from '../../data/skymap/constellations.json'
 
 const MODES = [
   { key: 'sky', label: 'Night Sky', hint: 'Drag to look around · pinch or scroll to zoom · tap a marker' },
-  { key: 'galaxy', label: 'Milky Way', hint: 'Drag to rotate · pinch or scroll to zoom · two fingers to pan' },
-  { key: 'universe', label: 'Universe', hint: 'Log scale: each ring is 10× farther than the last' },
+  { key: 'galaxy', label: 'Milky Way', hint: 'Drag to rotate · zoom towards where you point · double-tap to centre · Pan to move' },
+  { key: 'universe', label: 'Universe', hint: 'Log scale: each ring is 10× farther · double-tap to centre · Pan to move' },
 ]
 const GALAXY_LIMIT = 250000
+const BRIGHTNESS_KEY = 'astrovault.galaxyBrightness'
+const readBrightness = () => {
+  try { const v = parseFloat(localStorage.getItem(BRIGHTNESS_KEY)); return v >= 0.05 && v <= 1.5 ? v : 0.45 } catch { return 0.45 }
+}
 const imageUrl = key => `/api/image?key=${encodeURIComponent(key)}`
 const fmtDate = d => new Date(String(d).slice(0, 10) + 'T00:00:00').toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
 
@@ -24,6 +28,8 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
   const [showConstellations, setShowConstellations] = useState(true)
   const [fullscreen, setFullscreen] = useState(false)
   const [webglError, setWebglError] = useState(false)
+  const [panMode, setPanMode] = useState(false)
+  const [brightness, setBrightness] = useState(readBrightness)
 
   const { located, unlocated } = useMemo(() => buildTargets(observations), [observations])
   const catalogue = useMemo(() => catalogueTargets(new Set(located.map(t => t.id))), [located])
@@ -60,6 +66,11 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
   useEffect(() => { engineRef.current?.setShowLabels(showLabels) }, [showLabels])
   useEffect(() => { engineRef.current?.setShowCatalogue(showCatalogue) }, [showCatalogue])
   useEffect(() => { engineRef.current?.setShowConstellations(showConstellations) }, [showConstellations])
+  useEffect(() => { engineRef.current?.setPanMode(panMode) }, [panMode])
+  useEffect(() => {
+    engineRef.current?.setGalaxyBrightness(brightness)
+    try { localStorage.setItem(BRIGHTNESS_KEY, String(brightness)) } catch { /* storage unavailable */ }
+  }, [brightness])
 
   useEffect(() => {
     if (!fullscreen) return
@@ -127,9 +138,22 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
               <button className={`sm-tool ${showConstellations ? 'on' : ''}`} onClick={() => setShowConstellations(v => !v)} title="Constellations">Lines</button>
             )}
             <button className={`sm-tool ${showCatalogue ? 'on' : ''}`} onClick={() => setShowCatalogue(v => !v)} title="Show catalogue objects you haven't imaged">To-do</button>
+            {mode !== 'sky' && (
+              <button className={`sm-tool ${panMode ? 'on' : ''}`} onClick={() => setPanMode(v => !v)}
+                title="When on, one finger (or the left mouse button) moves the view instead of rotating it">
+                {panMode ? 'Pan on' : 'Pan'}
+              </button>
+            )}
             {mode !== 'sky' && <button className="sm-tool" onClick={() => engineRef.current?.focusHome()} title="Centre on the Sun">{mode === 'galaxy' ? 'Sun' : 'Earth'}</button>}
             <button className="sm-tool" onClick={() => engineRef.current?.resetView()} title="Reset view">Reset</button>
             <button className="sm-tool" onClick={() => setFullscreen(v => !v)} title="Fullscreen">{fullscreen ? 'Close' : 'Full'}</button>
+            {mode !== 'sky' && (
+              <label className="sm-tool sm-slider" title="Milky Way brightness">
+                <span>Glow</span>
+                <input type="range" min="0.05" max="1.2" step="0.05" value={brightness}
+                  onChange={e => setBrightness(parseFloat(e.target.value))} aria-label="Milky Way brightness" />
+              </label>
+            )}
           </div>
         </div>
 
