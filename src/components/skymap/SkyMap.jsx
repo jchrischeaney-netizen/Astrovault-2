@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SkyMapEngine, logR } from './engine.js'
 import { buildTargets, catalogueTargets, TYPE_GROUPS } from './targets.js'
+import FlyThrough from './fly/FlyThrough.jsx'
+import { MODEL_CREDITS } from './fly/models.js'
 import { formatDistance, formatDistanceShort, lightTravel, CONSTELLATIONS } from './format.js'
 import stars from '../../data/skymap/stars.json'
 import constellations from '../../data/skymap/constellations.json'
 
 const MODES = [
+  { key: 'fly', label: 'Explore' },
   { key: 'sky', label: 'Night Sky', hint: 'Drag to look around · pinch or scroll to zoom · tap a marker' },
   { key: 'galaxy', label: 'Milky Way', hint: 'Drag to rotate · zoom towards where you point · double-tap to centre · Pan to move' },
   { key: 'universe', label: 'Universe', hint: 'Log scale: each ring is 10× farther · double-tap to centre · Pan to move' },
@@ -20,8 +23,10 @@ const fmtDate = d => new Date(String(d).slice(0, 10) + 'T00:00:00').toLocaleDate
 
 export default function SkyMap({ observations, loading, onOpenPhotos }) {
   const hostRef = useRef(null)
+  const stageRef = useRef(null)
   const engineRef = useRef(null)
-  const [mode, setMode] = useState('sky')
+  const flyRef = useRef(null)
+  const [mode, setMode] = useState('fly')
   const [selectedId, setSelectedId] = useState(null)
   const [showLabels, setShowLabels] = useState(true)
   const [showCatalogue, setShowCatalogue] = useState(false)
@@ -36,8 +41,10 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
   const byId = useMemo(() => new Map([...located, ...catalogue].map(t => [t.id, t])), [located, catalogue])
   const selected = selectedId ? byId.get(selectedId) : null
 
-  // Create the engine once
+  // Explore has its own renderer; only one of the two exists at a time
+  const flying = mode === 'fly'
   useEffect(() => {
+    if (flying) return
     let engine
     try {
       engine = new SkyMapEngine(hostRef.current, { stars, constellations, onSelect: id => setSelectedId(id) })
@@ -48,7 +55,7 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
     }
     engineRef.current = engine
     return () => { engine.dispose(); engineRef.current = null }
-  }, [])
+  }, [flying])
 
   useEffect(() => {
     const e = engineRef.current
@@ -60,17 +67,17 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
         .sort((a, b) => String(b.observations[0].capture_date).localeCompare(String(a.observations[0].capture_date)))[0]
       if (latest) e.select(latest.id, { fly: true })
     }
-  }, [located, catalogue])
+  }, [located, catalogue, flying])
 
-  useEffect(() => { engineRef.current?.setMode(mode) }, [mode])
-  useEffect(() => { engineRef.current?.setShowLabels(showLabels) }, [showLabels])
-  useEffect(() => { engineRef.current?.setShowCatalogue(showCatalogue) }, [showCatalogue])
-  useEffect(() => { engineRef.current?.setShowConstellations(showConstellations) }, [showConstellations])
-  useEffect(() => { engineRef.current?.setPanMode(panMode) }, [panMode])
+  useEffect(() => { if (!flying) engineRef.current?.setMode(mode) }, [mode])
+  useEffect(() => { engineRef.current?.setShowLabels(showLabels) }, [showLabels, flying])
+  useEffect(() => { engineRef.current?.setShowCatalogue(showCatalogue) }, [showCatalogue, flying])
+  useEffect(() => { engineRef.current?.setShowConstellations(showConstellations) }, [showConstellations, flying])
+  useEffect(() => { engineRef.current?.setPanMode(panMode) }, [panMode, flying])
   useEffect(() => {
     engineRef.current?.setGalaxyBrightness(brightness)
     try { localStorage.setItem(BRIGHTNESS_KEY, String(brightness)) } catch { /* storage unavailable */ }
-  }, [brightness])
+  }, [brightness, flying])
 
   useEffect(() => {
     if (!fullscreen) return
@@ -81,13 +88,12 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
   }, [fullscreen])
 
   const choose = (t, { scroll = true } = {}) => {
-    const e = engineRef.current
-    if (!e) return
+    if (scroll) stageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (flying && !t.solar && t.distanceLy) { flyRef.current?.(t.id); return }
     // Planets only exist in the sky view; far galaxies don't fit the Milky Way view
-    if (t.solar && mode !== 'sky') setMode('sky')
+    if ((t.solar || flying) && mode !== 'sky') setMode('sky')
     else if (mode === 'galaxy' && (t.distanceLy || 0) > GALAXY_LIMIT) setMode('universe')
-    setTimeout(() => e.select(t.id), 0)
-    if (scroll) hostRef.current?.closest('.sm-stage')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setTimeout(() => engineRef.current?.select(t.id), 0)
   }
 
   const presentGroups = useMemo(() => {
@@ -120,8 +126,19 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
         </div>
       </div>
 
-      <div className={`sm-stage ${fullscreen ? 'fullscreen' : ''}`}>
-        <div className="sm-host" ref={hostRef} />
+      <div ref={stageRef} className={`sm-stage ${flying ? 'fly' : ''} ${fullscreen ? 'fullscreen' : ''}`}>
+        {flying && (
+          <FlyThrough located={located} fullscreen={fullscreen} setFullscreen={setFullscreen} onOpenPhotos={onOpenPhotos}
+            onSelected={setSelectedId} apiRef={flyRef}
+            modes={(
+              <div className="sm-modes sm-modes-compact">
+                {MODES.map(m => (
+                  <button key={m.key} className={`sm-mode ${mode === m.key ? 'active' : ''}`} onClick={() => setMode(m.key)}>{m.label}</button>
+                ))}
+              </div>
+            )} />
+        )}
+        {!flying && <><div className="sm-host" ref={hostRef} />
         {webglError && <div className="sm-error">3D graphics (WebGL) aren't available on this device or browser.</div>}
 
         <div className="sm-toolbar">
@@ -197,6 +214,7 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
             </div>
           </div>
         )}
+        </>}
       </div>
 
       {located.length > 0 && (
@@ -239,8 +257,16 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
       <p className="sm-credits">
         Positions: OpenNGC (CC BY-SA 4.0) · Stars &amp; constellation lines: d3-celestial / Yale Bright Star Catalogue ·
         Planets: astronomy-engine · Distances are commonly cited published values and can be uncertain by 10–30% ·
-        The Milky Way is a model based on its known structure; the Sun's position and scale are real.
+        Explore: Milky Way map NASA/JPL-Caltech/R. Hurt (SSC/Caltech) · All-sky view ESA/Gaia/DPAC (CC BY-SA 3.0 IGO) ·
+        Star distances: HYG database (CC BY-SA 4.0) · Position, distance and size are real; a photo can't record
+        depth, so your photos' shape along the line of sight is an estimate. Close-up 3D models start from the images credited below, with stars
+        removed and depth added from published measurements where they exist (each object's card says which).
       </p>
+      <details className="sm-credits">
+        <summary>Image credits for the 3D models</summary>
+        <p>Images from NOIRLab, ESA/Hubble and ESO are used under CC BY 4.0 and were changed: stars removed, reprojected and given depth.</p>
+        <ul>{MODEL_CREDITS.map(c => <li key={c}>{c}</li>)}</ul>
+      </details>
     </div>
   )
 }
