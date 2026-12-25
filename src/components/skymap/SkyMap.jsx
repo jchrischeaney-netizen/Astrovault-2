@@ -3,6 +3,7 @@ import { SkyMapEngine, logR } from './engine.js'
 import { buildTargets, catalogueTargets, TYPE_GROUPS } from './targets.js'
 import FlyThrough from './fly/FlyThrough.jsx'
 import { MODEL_CREDITS } from './fly/models.js'
+import { BODY } from './fly/bodies.js'
 import { formatDistance, formatDistanceShort, lightTravel, CONSTELLATIONS } from './format.js'
 import stars from '../../data/skymap/stars.json'
 import constellations from '../../data/skymap/constellations.json'
@@ -89,8 +90,8 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
 
   const choose = (t, { scroll = true } = {}) => {
     if (scroll) stageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    if (flying && !t.solar && t.distanceLy) { flyRef.current?.(t.id); return }
-    // Planets only exist in the sky view; far galaxies don't fit the Milky Way view
+    if (flying && (t.solar ? BODY.has(t.id) : t.distanceLy)) { flyRef.current?.(t.id); return }
+    // Outside Explore, planets only exist in the sky view; far galaxies don't fit the Milky Way view
     if ((t.solar || flying) && mode !== 'sky') setMode('sky')
     else if (mode === 'galaxy' && (t.distanceLy || 0) > GALAXY_LIMIT) setMode('universe')
     setTimeout(() => engineRef.current?.select(t.id), 0)
@@ -261,6 +262,12 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
         Star distances: HYG database (CC BY-SA 4.0) · Position, distance and size are real; a photo can't record
         depth, so your photos' shape along the line of sight is an estimate. Close-up 3D models start from the images credited below, with stars
         removed and depth added from published measurements where they exist (each object's card says which).
+      </p>
+      <p className="sm-credits">
+        Solar System: sizes, distances and today's positions are to scale (astronomy-engine; other moons from IAU rotation formulas, within about 3°) ·
+        Planet, Moon and Saturn ring maps: Solar System Scope (CC BY 4.0, colours adjusted) · Large moons and Pluto: USGS Astrogeology / NASA mosaics, tinted ·
+        Small moons and those of Uranus: NASA 3D Resources · Ground no spacecraft has photographed, the Sun's surface, Uranus's fine rings and the
+        asteroid and Kuiper belts are illustrative · Background galaxies: OpenNGC, with most distances estimated from how fast they are receding.
       </p>
       <details className="sm-credits">
         <summary>Image credits for the 3D models</summary>

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { FlyEngine, shortLy } from './flyEngine.js'
+import { FlyEngine, shortLy, shortKm } from './flyEngine.js'
+import { bodyInfo, RATES } from './solar.js'
+import { BODIES } from './bodies.js'
 import { modelFor } from './models.js'
 import { formatDistance, lightTravel, CONSTELLATIONS } from '../format.js'
 
@@ -13,7 +15,16 @@ const BASIS = {
   measured: 'Shape and tilt from published measurements',
   partial: 'Overall shape from research, fine depth estimated',
   edge: 'Tilt measured; we see it edge-on, so the spiral pattern is illustrative',
+  steep: 'Size and tilt measured; seen at a steep angle, so its arms are partly illustrative',
   inferred: 'Depth estimated from the image; not yet measured',
+}
+const REGIONS = [{ key: 'solar', label: 'Solar System' }, { key: 'milkyway', label: 'Milky Way' }, { key: 'galaxies', label: 'Galaxies' }]
+const NEXT = { solar: 'milkyway', milkyway: 'galaxies', galaxies: 'solar' }
+const PLANETS = BODIES.filter(b => !b.of)
+const fmtKm = km => Number(km.toPrecision(km < 1000 ? 3 : 4)).toLocaleString('en-US')
+const lightTime = km => {
+  const s = km / 299792.458
+  return s < 90 ? `${s.toFixed(1)} seconds` : s < 5400 ? `${(s / 60).toFixed(1)} minutes` : `${(s / 3600).toFixed(1)} hours`
 }
 const ICONS = {
   prev: 'M3 3h2v10H3zM14 3v10L6 8z', next: 'M11 3h2v10h-2zM2 3v10l8-5z', play: 'M4 2.5v11l9-5.5z', pause: 'M4 3h3v10H4zM9 3h3v10H9z',
@@ -60,8 +71,11 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
 
   const byId = useMemo(() => new Map(located.map(t => [t.id, t])), [located])
   const shown = useMemo(() => located.filter(t => !t.solar && t.distanceLy), [located])
-  const solarCount = located.length - shown.length
-  const selected = selectedId ? byId.get(selectedId) : null
+  const [rate, setRate] = useState(0)
+  const [picked, setPicked] = useState(null) // region button pressed, until we get there
+  const target = selectedId ? byId.get(selectedId) : null
+  const body = selectedId && engineRef.current && (!target || target.solar) ? bodyInfo(engineRef.current, selectedId) : null
+  const selected = body ? null : target
   const near = useMemo(() => {
     const e = engineRef.current, o = e?.byId.get(selectedId)
     return o ? e.nearestTo(o) : []
@@ -102,14 +116,22 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
   const eng = f => () => { setStarted(true); if (engineRef.current) f(engineRef.current) }
   const toggleFree = eng(e => { e.setFreeFlight(!e.freeFlight); setFree(e.freeFlight) })
   const step = tour?.step
+  const region = tour ? tour.region : picked || status?.region || 'milkyway'
+  const goTo = k => eng(e => { setPicked(k); setStarted(false); e.goRegion(k) })
+  const changeRate = r => { setRate(r); engineRef.current?.solar.setRate(r) }
+  useEffect(() => { if (picked && status?.region === picked) setPicked(null) }, [status])
+  // back to the present when you leave the planets
+  useEffect(() => { if (region !== 'solar' && rate) changeRate(0) }, [region])
+  const galaxies = shown.filter(t => t.group.key === 'galaxy' && t.distanceLy > 250000).length
   const model = selected ? modelFor(selected.name) : null
   const captions = {
     overview: ['The Milky Way', `Our galaxy, about 100,000 light-years across. Everything you've photographed inside it lies in one small neighbourhood.`],
     home: ['Home', 'The Sun, on the edge of the Orion Spur, 26,700 light-years from the centre.'],
-    leaving: ['Leaving the Milky Way', `Your other ${step?.count === 1 ? 'target is a galaxy' : `${step?.count} targets are galaxies`} far beyond our own.`],
-    end: ['Everything you have captured', 'Keep exploring: tap any object, or switch to Fly.'],
+    solar: ['The Solar System', 'At true scale: every planet and moon is where it is right now. Dots mark the ones too small to see from here.'],
+    galaxies: ['Beyond the Milky Way', `The ${step?.count === 1 ? 'galaxy' : `${step?.count} galaxies`} you've photographed, among ten thousand catalogued ones at their estimated distances.`],
+    end: ['End of the tour', { solar: 'Next: out among the stars and nebulae of our own galaxy.', milkyway: 'Next: the galaxies far beyond our own.', galaxies: 'Next: back home, to the planets.' }[step?.region]],
   }
-  const caption = step && step.kind !== 'object' ? captions[step.kind] : null
+  const caption = step && !step.id ? captions[step.kind] : null
 
   return (
     <>
@@ -118,24 +140,37 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
 
       <div className="sm-toolbar">
         {fullscreen && modes}
+        <div className="fly-regions" role="group" aria-label="Where to explore">
+          {REGIONS.map(g => <button key={g.key} className={region === g.key ? 'on' : ''} aria-pressed={region === g.key} onClick={goTo(g.key)}>{g.label}</button>)}
+        </div>
         <div className="sm-tools">
           <button className={`sm-tool ${free ? 'on' : ''}`} onClick={toggleFree} title="Fly freely with the stick or W A S D">Fly</button>
           <button className={`sm-tool ${labels ? 'on' : ''}`} onClick={() => setLabels(v => !v)}>Labels</button>
-          <button className={`sm-tool ${links ? 'on' : ''}`} onClick={() => setLinks(v => !v)} title="Lines to the Sun and to your nearest other targets">Links</button>
-          <button className="sm-tool" onClick={eng(e => e.goHome())} title="Go to the Sun">Sun</button>
-          <button className="sm-tool" onClick={eng(e => e.goOverview())} title="See the whole galaxy">Galaxy</button>
+          <button className={`sm-tool ${links ? 'on' : ''}`} onClick={() => setLinks(v => !v)} title="Orbits, and lines to your nearest other targets">Lines</button>
           <button className="sm-tool" onClick={() => setFullscreen(v => !v)}>{fullscreen ? 'Close' : 'Full'}</button>
-          <label className="sm-tool sm-slider" title="Milky Way brightness">
+          <label className={`sm-tool sm-slider ${region === 'solar' ? 'planets' : ''}`} title="Milky Way brightness">
             <span>Glow</span>
             <input type="range" min="0.15" max="1.6" step="0.05" value={glow} onChange={e => setGlow(parseFloat(e.target.value))} aria-label="Milky Way brightness" />
           </label>
         </div>
       </div>
 
-      {!started && !error && shown.length > 0 && (
+      {region === 'solar' && !free && !error && (
+        <div className={`fly-solar ${body ? 'busy' : ''}`}>
+          <div className="fly-bodies" role="group" aria-label="Fly to">
+            {PLANETS.map(b => <button key={b.id} className={selectedId === b.id ? 'on' : ''} onClick={eng(e => { e.stopTour(); e.select(b.id) })}><i style={{ background: b.col }} />{b.id}</button>)}
+          </div>
+          <div className="fly-time" role="group" aria-label="Speed of time">
+            <span>{status?.date ? status.date.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', ...(rate < 80000 ? { hour: 'numeric', minute: '2-digit' } : {}) }) : ''}</span>
+            {RATES.map(q => <button key={q.key} className={rate === q.key ? 'on' : ''} aria-pressed={rate === q.key} onClick={() => changeRate(q.key)}>{q.label}</button>)}
+          </div>
+        </div>
+      )}
+
+      {!started && !error && !tour && (region === 'solar' || (region === 'galaxies' ? galaxies > 0 : shown.length > galaxies)) && (
         <div className="fly-start">
-          <button className="fly-play" onClick={eng(e => e.startTour())}><Icon name="play" />Take the tour</button>
-          <span>or tap anything you've photographed to fly to it</span>
+          <button className="fly-play" onClick={eng(e => e.startTour(null, region))}><Icon name="play" />Take the tour</button>
+          <span>{region === 'solar' ? 'or tap a planet to fly to it' : region === 'galaxies' ? 'or tap a galaxy you\u2019ve photographed to fly to it' : 'or tap anything you\u2019ve photographed to fly to it'}</span>
         </div>
       )}
 
@@ -149,7 +184,39 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
       )}
 
       {caption && (
-        <div className="fly-caption" key={step.kind}><b>{caption[0]}</b><p>{caption[1]}</p></div>
+        <div className="fly-caption" key={step.kind}><b>{caption[0]}</b><p>{caption[1]}</p>
+          {step.kind === 'end' && (step.region !== 'milkyway' || galaxies > 0) && <button className="fly-next" onClick={eng(e => e.startTour(null, NEXT[step.region]))}><Icon name="play" />{REGIONS.find(g => g.key === NEXT[step.region]).label}</button>}
+        </div>
+      )}
+
+      {body && (
+        <div ref={cardRef} className={`sm-card fly-card ${tour ? 'touring' : ''} ${free ? 'flying' : ''}`} key={body.id}>
+          <button className="sm-card-close" onClick={eng(e => { e.stopTour(); e.select(null) })} aria-label="Close">✕</button>
+          {target?.image && (
+            <button className="sm-card-thumb" onClick={() => onOpenPhotos(target.observations)}>
+              <img src={imageUrl(target.image)} alt={target.name} loading="lazy" />
+            </button>
+          )}
+          <div className="sm-card-body">
+            <div className="sm-card-title" style={{ color: body.color }}>{body.name}</div>
+            <div className="sm-card-meta">{body.type} · {fmtKm(body.width)} km wide</div>
+            <div className="sm-card-dist">{body.id === 'Earth' ? `${shortKm(body.fromParent)} from the Sun` : `${shortKm(body.fromEarth)} from Earth`}</div>
+            <div className="fly-fact">{body.fact}</div>
+            {body.id !== 'Earth' && !tour && <div className="sm-card-light">Light from here takes {lightTime(body.fromEarth)} to reach you{rate ? '' : ' right now'}.</div>}
+            {body.hasPhoto && (
+              <div className="fly-switch" role="group" aria-label="Close-up view">
+                <button className={models ? 'on' : ''} aria-pressed={models} onClick={() => setModels(true)}>3D model</button>
+                <button className={models ? '' : 'on'} aria-pressed={!models} onClick={() => setModels(false)}>My photo</button>
+              </div>
+            )}
+            {(body.parent || body.moons.length > 0) && !tour && (
+              <div className="fly-moons">
+                {body.parent && <button onClick={eng(e => e.select(body.parent))}>Back to {body.parent}</button>}
+                {body.moons.map(m => <button key={m} onClick={eng(e => e.select(m))}>{m === 'Moon' ? 'The Moon' : m}</button>)}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {selected && (
@@ -175,7 +242,7 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
                 <button className={models ? '' : 'on'} aria-pressed={!models} onClick={() => setModels(false)}>My photo</button>
               </div>
             )}
-            {model && models && <div className="fly-basis">{BASIS[model.basis]}{model.image?.credit && <span>Image: {model.image.credit}</span>}</div>}
+            {model && models && <div className="fly-basis">{model.face ? `Size and tilt measured. We see it edge-on, so the spiral pattern is borrowed from ${model.face}, a similar galaxy` : BASIS[model.basis]}{model.image?.credit && <span>Image: {model.image.credit}</span>}</div>}
             {near.length > 0 && !tour && (
               <div className="fly-near">
                 <span>Nearest you've photographed</span>
@@ -198,13 +265,13 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
           <button onClick={eng(e => e.stopTour())}>End</button>
         </div>
       )}
-      {!tour && started && !free && shown.length > 0 && (
-        <button className="fly-resume" onClick={eng(e => e.startTour(selectedId))}><Icon name="play" />Tour{selected ? ' from here' : ''}</button>
+      {!tour && started && !free && (region === 'solar' || shown.length > 0) && (
+        <button className="fly-resume" onClick={eng(e => e.startTour(selectedId))}><Icon name="play" />Tour{selectedId ? ' from here' : ''}</button>
       )}
 
       <div className="sm-hint fly-hint">
-        {status && <span className="fly-status">{status.fromEarth < 5 ? 'At the Sun' : `${shortLy(status.fromEarth)} from the Sun`}{status.free && status.speed > 0.01 ? ` · ${shortLy(status.speed)} per second` : ''}</span>}
-        {!tour && !selected && <span>{free ? 'Drag to look · stick or W A S D to fly · Shift for a boost' : 'Drag to orbit · pinch or scroll to zoom · two fingers to move'}{solarCount > 0 && !free ? ' · planets are in Night Sky' : ''}</span>}
+        {status && <span className="fly-status">{status.near ? `${shortKm(status.near.km)} above ${/^(Sun|Moon)$/.test(status.near.id) ? 'the ' : ''}${status.near.id}` : status.fromEarth < 1e-7 ? 'At the Sun' : `${shortLy(status.fromEarth)} from the Sun`}{status.free && status.speed > 1e-12 ? ` · ${shortLy(status.speed)} per second` : ''}</span>}
+        {!tour && !selectedId && <span>{free ? 'Drag to look · stick or W A S D to fly · Shift for a boost' : 'Drag to orbit · pinch or scroll to zoom · two fingers to move'}</span>}
       </div>
     </>
   )
