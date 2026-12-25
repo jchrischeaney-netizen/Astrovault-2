@@ -307,7 +307,8 @@ export class FlyEngine {
     const u = galToScene(eqToGal(eqUnit(t.ra, t.dec)))
     const D = t.distanceLy / 1000
     const g = t.group.key
-    const size = SIZES[t.name] || (g === 'galaxy' ? [6, 4] : g === 'planetary' ? [1, 1] : [15, 12])
+    const known = SIZES[t.name]
+    const size = known || (g === 'galaxy' ? [6, 4] : g === 'planetary' ? [1, 1] : [15, 12])
     const pos = [SUN[0] + u[0] * D, SUN[1] + u[1] * D, SUN[2] + u[2] * D]
     // local frame: +z towards Earth, so from home the photo looks as taken
     const ez = new THREE.Vector3(-u[0], -u[1], -u[2])
@@ -332,11 +333,11 @@ export class FlyEngine {
     this.scene.add(sprite)
     const elliptical = g === 'galaxy' && /elliptical|lenticular/i.test(t.type)
     const o = {
-      id: t.id, t, name, pos, u, D, R, el, sprite, ez, group: g,
+      id: t.id, t, name, pos, u, D, R, el, sprite, ez, group: g, hint: { group: g, size: known },
       axis: clamp(size[1] / size[0], 0.05, 1),
       basis: new THREE.Matrix4().makeBasis(ex, ey, ez), ex, ey,
       yaw: Math.atan2(ez.x, ez.z), pitch: Math.asin(clamp(ez.y, -1, 1)),
-      form: g === 'planetary' ? 1 : g === 'globular' || elliptical ? 3 : g === 'galaxy' ? 2 : 0,
+      form: g === 'planetary' || (g === 'snr' && size[0] < 12) ? 1 : g === 'globular' || elliptical ? 3 : g === 'galaxy' ? 2 : 0,
       beyond: t.distanceLy > HOME_LIMIT_LY, seed: hash(t.id), layers: null, full: null, vol: null,
     }
     return o
@@ -361,13 +362,13 @@ export class FlyEngine {
       if (o.vol && !o.full) this.freeVolume(o)
     }
     if (!o.t.image) { use(syntheticLayers(o.group, o.seed)); return }
-    this.loader.request(o.t.image, 'small').then(use, () => use(syntheticLayers(o.group, o.seed)))
+    this.loader.request(o.t.image, 'small', o.hint).then(use, () => use(syntheticLayers(o.group, o.seed)))
   }
 
   loadFull(o) {
     if (o.full || o.fullPending || !o.t.image || o.layers?.synthetic) return
     o.fullPending = true
-    this.loader.request(o.t.image, 'full', true).then(l => {
+    this.loader.request(o.t.image, 'full', o.hint, true).then(l => {
       o.fullPending = false
       if (this.dead || this.byId.get(o.id) !== o) return
       o.full = l
@@ -379,7 +380,7 @@ export class FlyEngine {
     const l = o.full || o.layers
     if (!l) return
     const scale = o.R / l.extent                         // kly per local unit
-    const hz = o.form === 2 ? 1.25 : o.form === 1 ? l.rim * 1.04 + 0.2 : clamp(l.extent * 1.05, 0.45, 0.85)
+    const hz = o.form === 2 ? 1.6 : o.form === 1 ? l.rim * 1.04 + 0.2 : clamp(l.extent * 1.05, 0.45, 0.85)
     const reach = Math.max(this.viewOf(o).d / scale, hz + 0.8) // arrival distance in local units
     const half = new THREE.Vector3(l.aspect[0] * (1 + 0.6 * hz / (2 + hz)), l.aspect[1] * (1 + 0.6 * hz / (2 + hz)), hz)
     const tilt = new THREE.Vector2()
@@ -393,7 +394,7 @@ export class FlyEngine {
     const m = this.over(S.VOLUME_VS, S.VOLUME_FS, {
       uTex: { value: tex }, uNoise: { value: this.noise }, uEye: { value: new THREE.Vector3() }, uHalf3: { value: half },
       uCentre: { value: new THREE.Vector2(...l.centre) }, uTilt: { value: tilt }, uExtent: { value: l.extent }, uForm: { value: o.form },
-      uAlpha: { value: 0 }, uSeed: { value: (o.seed % 97) / 9.7 }, uFrame: { value: 0 }, uAspect: { value: new THREE.Vector2(...l.aspect) }, uDist: { value: reach }, uRim: { value: l.rim }, uTexSize: { value: Math.max(l.w, l.h) },
+      uAlpha: { value: 0 }, uSeed: { value: (o.seed % 97) / 9.7 }, uFrame: { value: 0 }, uAspect: { value: new THREE.Vector2(...l.aspect) }, uDist: { value: reach }, uRim: { value: l.rim }, uGain: { value: o.group === 'globular' ? 0.3 : 1 }, uTexSize: { value: Math.max(l.w, l.h) },
     }, { side: THREE.BackSide, defines: { VSTEPS: 72 } })
     const mesh = new THREE.Mesh(this.boxGeo, m)
     mesh.frustumCulled = false
@@ -401,18 +402,30 @@ export class FlyEngine {
     this.volScene.add(mesh)
 
     // the photo's stars, spread in depth
-    const r = rng(o.seed), n = l.stars.length
+    const r = rng(o.seed)
+    // thin the star field out towards the photo's edge instead of ending in a rectangle
+    const field = l.stars.filter(s => ((s.x / l.aspect[0]) ** 4 + (s.y / l.aspect[1]) ** 4) ** 0.25 < 0.62 + 0.4 * r())
+    if (o.form === 3 && o.group === 'globular') {
+      // the crowded core can't be separated into stars in a photo: fill in a Plummer sphere
+      for (let i = 0; i < 3200; i++) {
+        const q = Math.min(0.34 * l.extent / Math.sqrt((r() + 1e-3) ** (-2 / 3) - 1 + 1e-4), l.extent * 2.2)
+        const a = r() * 6.2832, y = r() * 2 - 1, c = Math.sqrt(1 - y * y), w = r()
+        field.push({ x: l.centre[0] + q * c * Math.cos(a), y: l.centre[1] + q * y, z: q * c * Math.sin(a), f: 0.04 + 0.32 * r() ** 4, c: [1, lerp(0.78, 0.95, w), lerp(0.55, 0.95, w)] })
+      }
+    }
+    const n = field.length
     const p = new Float32Array(n * 3), t = new Float32Array(n * 4)
     const cluster = o.group === 'cluster' || o.group === 'globular'
-    l.stars.forEach((s, i) => {
+    field.forEach((s, i) => {
       const rr = Math.hypot(s.x - l.centre[0], s.y - l.centre[1])
       const gauss = Math.sqrt(-2 * Math.log(r() + 1e-9)) * Math.cos(6.2832 * r())
       let z
-      if (cluster) z = gauss * (0.12 + 0.55 * rr)
+      if (s.z !== undefined) z = s.z
+      else if (cluster) z = gauss * (0.12 + 0.55 * rr)
       else if (o.form === 2) z = 0.4 + r() * 2.6              // foreground stars of our own galaxy
       else z = (r() * 2 - 1) * 1.5
       z = Math.min(z, reach * 0.8)
-      const w = (reach - z) / reach
+      const w = s.z !== undefined ? 1 : (reach - z) / reach
       p.set([s.x * w, s.y * w, z], i * 3)
       t.set([...s.c, s.f], i * 4)
     })
@@ -839,7 +852,7 @@ export class FlyEngine {
     const grazing = 1 - smooth(0.08, 0.6, Math.abs(P[1]) / Math.max(rC, 12))
     // hold the background back while an object fills the view
     const big = this.objects.reduce((m, o) => (o.vis ? Math.max(m, o.true || 0) : m), 0)
-    const want = 1 - 0.78 * smooth(0.06, 0.24, big / this.h)
+    const want = 1 - 0.84 * smooth(0.06, 0.24, big / this.h)
     this.dim = this.dim === undefined ? want : this.dim + (want - this.dim) * 0.08
     cu.uGlow.value = this.glow * lerp(1.5, 0.42, grazing) * this.dim
     cu.uNear.value = near; cu.uHas.value = doGal ? 1 : 0
@@ -902,8 +915,14 @@ export class FlyEngine {
       if ((inside || (s.front && s.x > -o.true * 2 && s.x < this.w + o.true * 2 && s.y > -o.true * 2 && s.y < this.h + o.true * 2)) && o.true > 26) cand.push(o)
     }
     // full 3D for the few largest
-    cand.sort((a, b) => b.true - a.true)
-    const act = new Set(cand.slice(0, MAX_VOLUMES))
+    cand.sort((a, b) => (b.id === this.selectedId) - (a.id === this.selectedId) || b.true - a.true)
+    const act = new Set()
+    for (const o of this.objects) o.covered = false
+    for (const o of cand) {
+      // two entries for the same patch of sky (e.g. a nebula and its cluster): show one
+      for (const q of act) if (dist3(o.pos, q.pos) < 0.55 * Math.max(o.R, q.R)) o.covered = true
+      if (!o.covered && act.size < MAX_VOLUMES) act.add(o)
+    }
     this.active = []
     const now = performance.now()
     for (const o of this.objects) {
@@ -936,6 +955,7 @@ export class FlyEngine {
     }
     // small photos: never below a readable size, but crowding shrinks them to a glow
     const placed = []
+    const front = this.active.find(o => o.true > this.h * 0.14 && o.front) || null
     const order = [...this.objects].sort((a, b) => (b.id === this.selectedId) - (a.id === this.selectedId) || b.true - a.true || a.cd - b.cd)
     const base = clamp(Math.min(this.w, this.h) * 0.037, 17, 28)
     for (const o of order) {
@@ -952,7 +972,9 @@ export class FlyEngine {
       if (o.vis) placed.push({ sx: o.sx, sy: o.sy, want: Math.min(want, 60) })
       o.shown = o.shown ? o.shown + (want - o.shown) * 0.18 : want
       if (natural >= base) o.shown = Math.max(o.shown, natural)
-      const a = (1 - (o.volA || 0)) * (o.vis ? 1 : 0)
+      // don't scatter other markers across a close-up
+      o.behind = front && o !== front && Math.hypot(o.sx - front.sx, o.sy - front.sy) < front.true * 1.25 + 20
+      const a = (o.behind ? 0.45 : 1) * (1 - (o.volA || 0)) * (o.vis && !o.covered ? 1 : 0)
       o.sprite.visible = a > 0.01
       if (!o.sprite.visible) continue
       u.uCenter.value.set(o.sx / this.w * 2 - 1, 1 - o.sy / this.h * 2)
@@ -1006,7 +1028,7 @@ export class FlyEngine {
     for (const o of order) {
       const sel = o.id === this.selectedId
       const big = o.true > Math.min(this.w, this.h) * 0.2
-      if ((!this.showLabels && !sel) || !o.vis || big) { hide(o.el); continue }
+      if ((!this.showLabels && !sel) || !o.vis || big || o.behind || o.covered) { hide(o.el); continue }
       const txt = o.cd * 1000 < 60 ? '' : `${shortLy(o.t.distanceLy)}`
       if (o._txt !== txt) { o.el.lastChild.textContent = txt; o._txt = txt; o.el._w = 0 }
       size(o.el)

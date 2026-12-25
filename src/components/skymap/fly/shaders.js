@@ -218,7 +218,7 @@ void main() {
 export const VOLUME_FS = COMMON + `
 varying vec3 vL;
 uniform sampler2D uTex; uniform sampler3D uNoise; uniform vec3 uEye; uniform vec3 uHalf3;
-uniform vec2 uCentre; uniform vec2 uTilt; uniform float uExtent; uniform int uForm; uniform float uAlpha; uniform float uSeed; uniform float uFrame; uniform float uTexSize; uniform float uDist; uniform float uRim; uniform vec2 uAspect;
+uniform vec2 uCentre; uniform vec2 uTilt; uniform float uExtent; uniform int uForm; uniform float uAlpha; uniform float uSeed; uniform float uFrame; uniform float uTexSize; uniform float uDist; uniform float uRim; uniform vec2 uAspect; uniform float uGain;
 float g(float x, float w) { x /= w; return exp(-x * x) / (1.7725 * w); }
 void main() {
   vec3 d = normalize(vL - uEye);
@@ -241,11 +241,17 @@ void main() {
     // project the photo from where the camera arrives, so that view matches it exactly
     vec2 xy = p.xy * uDist / max(uDist - p.z, 0.2);
     vec2 flat2 = xy;
-    if (uForm < 2) xy += warp.xy * 0.34 * side;
+    if (uForm < 2) xy += warp.xy * 0.38 * side;
+    float r3 = 0.0;
+    if (uForm == 3) {            // a ball looks alike from every side: go by true radius
+      vec2 q2 = p.xy - uCentre;
+      r3 = length(vec3(q2, p.z));
+      xy = mix(xy, uCentre + normalize(q2 + 1e-4) * r3, smoothstep(0.0, 0.7, side));
+    }
     vec2 n2 = xy / uAspect;
     vec4 s = textureLod(uTex, n2 * 0.5 + 0.5, lod);
-    vec2 e = smoothstep(vec2(1.0), vec2(0.70), abs(n2));
-    float mask = e.x * e.y;
+    vec2 n4 = n2 * n2 * n2 * n2;
+    float mask = smoothstep(1.0, 0.60, pow(n4.x + n4.y, 0.25)); // rounded, so the photo's frame never shows
     float th, prof;
     vec2 rel = xy - uCentre;
     float rr = length(rel);
@@ -257,21 +263,21 @@ void main() {
       prof = mix(prof, g(p.z, 0.08 + 0.6 * zs), 0.2);
     } else if (uForm == 2) {     // tilted disc galaxy
       th = 0.022 + 0.05 * s.a * s.a * s.a * smoothstep(uExtent * 0.6, 0.0, rr);
-      prof = g(p.z - dot(p.xy - uCentre, uTilt), th * sqrt(1.0 + dot(uTilt, uTilt)));
+      float wide = 0.8 * dt * abs(d.z - dot(d.xy, uTilt)); // never thinner than a step
+      prof = g(p.z - dot(p.xy - uCentre, uTilt), max(th * sqrt(1.0 + dot(uTilt, uTilt)), wide));
     } else if (uForm == 3) {     // ball (globular clusters, ellipticals)
-      th = 0.07 + 0.62 * rr;
-      prof = g(p.z, th);
+      prof = mix(g(p.z, 0.07 + 0.62 * rr), 0.40 / (r3 + 0.10), smoothstep(0.0, 0.7, side));
     } else {                     // gas cloud
       float rl = textureLod(uNoise, vec3(flat2 * 0.33, 0.13) + uSeed, 0.0).r - 0.5;
       float rl2 = textureLod(uNoise, vec3(flat2 * 0.95, 0.71) + uSeed, 0.0).r - 0.5;
       float z0 = (rl * 1.7 + rl2 * 0.45) * uHalf3.z * 0.62;
-      th = 0.05 + 0.30 * s.a;
+      th = 0.05 + 0.25 * s.a;
       prof = g(p.z - z0, th);
     }
     float tex = smoothstep(0.30, 0.66, fine) * 1.75;
     float m = uForm >= 2 ? 1.0 : mix(1.0, tex, 0.30 + 0.62 * side);
     float endz = smoothstep(1.0, 0.8, abs(p.z) / uHalf3.z);
-    float w = prof * mask * m * endz;
+    float w = prof * mask * m * endz * uGain;
     vec3 rgb = max(s.rgb - 0.05, 0.0) * 1.053;
     vec3 em = rgb * rgb * w;
     float ab = s.a * s.a * w * (uForm == 2 ? 0.9 : 1.5);
@@ -300,7 +306,7 @@ varying vec3 vColor; varying float vA; varying float vS;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv; gl_Position.z = 0.0;
-  float s = clamp((0.6 + 5.5 * tint.a) * uPx / 260.0, 1.0, 14.0);
+  float s = clamp((0.8 + 5.0 * tint.a + 16.0 * tint.a * tint.a) * uPx / 260.0, 1.0, 38.0);
   vA = uAlpha * clamp(0.25 + tint.a * 1.1, 0.0, 1.0); vColor = tint.rgb; vS = s * uDpr;
   gl_PointSize = vS;
 }`

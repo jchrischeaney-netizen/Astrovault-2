@@ -3,7 +3,7 @@
 // downloaded again just to draw the map.
 import { photoToLayers } from './photoVolume.js'
 
-const DB = 'astrovault-fly', STORE = 'small', VERSION = 'v2:'
+const DB = 'astrovault-fly', STORE = 'small', VERSION = 'v6:'
 const imageUrl = key => `/api/image?key=${encodeURIComponent(key)}`
 
 let dbp
@@ -69,9 +69,9 @@ export class PhotoLoader {
   }
 
   // urgent requests (what the camera is flying to) jump the queue
-  request(key, size, urgent = false) {
+  request(key, size, hint, urgent = false) {
     return new Promise((ok, no) => {
-      const job = { key, size, ok, no }
+      const job = { key, size, hint, ok, no }
       if (urgent) this.queue.unshift(job); else this.queue.push(job)
       this.pump()
     })
@@ -85,14 +85,14 @@ export class PhotoLoader {
     }
   }
 
-  async run({ key, size }) {
-    const small = size === 'small'
-    if (small) { const c = await cacheGet(key); if (c) return c }
+  async run({ key, size, hint }) {
+    const small = size === 'small', id = `${hint?.group}:${key}`
+    if (small) { const c = await cacheGet(id); if (c) return c }
     const res = await fetch(imageUrl(key))
     if (!res.ok) throw new Error(`photo ${res.status}`)
     const blob = await res.blob()
-    const out = await this.process(blob, small ? { longSide: 176, maxStars: 160 } : { longSide: 896, maxStars: 2200 })
-    if (small) cachePut(key, out)
+    const out = await this.process(blob, small ? { longSide: 176, maxStars: 160, hint } : { longSide: 896, maxStars: 2200, hint })
+    if (small) cachePut(id, out)
     return out
   }
 

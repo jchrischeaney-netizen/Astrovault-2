@@ -21,6 +21,13 @@ for (const o of ALL) {
   if (o.common) BY_NORM.set(norm(o.common), o)
 }
 
+// Other everyday names people type in
+const ALIASES = {
+  'western veil nebula': 'NGC 6960', 'western veil': 'NGC 6960', 'west veil nebula': 'NGC 6960',
+  'eastern veil': 'NGC 6992', 'east veil nebula': 'NGC 6992', "pickering's triangle": 'NGC 6979',
+}
+for (const [alias, name] of Object.entries(ALIASES)) if (BY_NAME.has(name) && !BY_NORM.has(norm(alias))) BY_NORM.set(norm(alias), BY_NAME.get(name))
+
 export function findCatalogObject(name) {
   return BY_NAME.get(name) || BY_NORM.get(norm(name)) || null
 }
