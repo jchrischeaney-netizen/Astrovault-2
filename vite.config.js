@@ -33,7 +33,7 @@ export default defineConfig({
             // galaxy textures and star data (hashed names), kept after first use
             urlPattern: /\/assets\/.*\.(webp|bin)$/,
             handler: 'CacheFirst',
-            options: { cacheName: 'sky-assets', expiration: { maxEntries: 12 } }
+            options: { cacheName: 'sky-assets', expiration: { maxEntries: 60 } }
           },
           {
             urlPattern: /^\/api\//,

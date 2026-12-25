@@ -764,6 +764,9 @@ html, body, #root {
 .sm-row-dist { font-size: 0.78rem; color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
 .sm-unlocated { display: flex; flex-wrap: wrap; gap: 6px; }
 .sm-credits { font-size: 0.66rem; color: var(--text-muted); line-height: 1.5; }
+.sm-credits summary { cursor: pointer; }
+.sm-credits ul { margin: 4px 0 0; padding-left: 16px; }
+.fly-basis span { display: block; margin-top: 3px; font-size: 0.9em; opacity: 0.75; }
 
 @media (max-width: 600px) {
   .tab-btn { padding: 12px 11px; font-size: 0.84rem; }
@@ -846,3 +849,15 @@ html, body, #root {
   .fly-tour { bottom: 26px; }
   .fly-hint span:not(.fly-status) { display: none; }
 }
+.fly-switch { display: inline-flex; margin-top: 8px; border: 1px solid rgba(255,255,255,.16); border-radius: 8px; overflow: hidden; }
+.fly-switch button { background: none; border: 0; color: #9fb0cc; font: inherit; font-size: 12px; padding: 6px 11px; min-height: 32px; cursor: pointer; }
+.fly-switch button.on { background: rgba(77,125,255,.32); color: #fff; }
+.fly-basis { margin-top: 5px; font-size: 11px; color: #8796b3; }
+@media (max-width: 600px) {
+  .fly-near { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; gap: 6px; scrollbar-width: none; }
+  .fly-near span { display: none; }
+  .fly-near button { flex: 0 0 auto; width: auto; white-space: nowrap; }
+  .fly-near em { display: none; }
+  .sm-card:has(.fly-switch) .sm-card-light { display: none; }
+}
+@media (max-width: 600px) { .fly-basis span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 215px; } }

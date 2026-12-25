@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { FlyEngine, shortLy } from './flyEngine.js'
+import { modelFor } from './models.js'
 import { formatDistance, lightTravel, CONSTELLATIONS } from '../format.js'
 
 const GLOW_KEY = 'astrovault.flyGlow'
@@ -8,6 +9,12 @@ const readGlow = () => {
 }
 const imageUrl = key => `/api/image?key=${encodeURIComponent(key)}`
 
+const BASIS = {
+  measured: 'Shape and tilt from published measurements',
+  partial: 'Overall shape from research, fine depth estimated',
+  edge: 'Tilt measured; we see it edge-on, so the spiral pattern is illustrative',
+  inferred: 'Depth estimated from the image; not yet measured',
+}
 const ICONS = {
   prev: 'M3 3h2v10H3zM14 3v10L6 8z', next: 'M11 3h2v10h-2zM2 3v10l8-5z', play: 'M4 2.5v11l9-5.5z', pause: 'M4 3h3v10H4zM9 3h3v10H9z',
 }
@@ -44,6 +51,8 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
   const [labels, setLabels] = useState(true)
   const [links, setLinks] = useState(true)
   const [glow, setGlow] = useState(readGlow)
+  const [models, setModels] = useState(true)
+  const cardRef = useRef(null)
   const [throttle, setThrottle] = useState(1)
   const [status, setStatus] = useState(null)
   const [error, setError] = useState(false)
@@ -78,6 +87,12 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
   useEffect(() => { onSelected?.(selectedId) }, [selectedId])
   useEffect(() => { engineRef.current?.setShowLabels(labels) }, [labels])
   useEffect(() => { engineRef.current?.setShowLinks(links) }, [links])
+  useEffect(() => { engineRef.current?.setModels(models) }, [models])
+  // on a phone the card covers the bottom of the view: centre the object above it
+  useEffect(() => {
+    const e = engineRef.current
+    if (e) e.covered = () => { const c = cardRef.current; return c && c.offsetParent ? c.offsetParent.clientHeight - c.offsetTop : 0 }
+  })
   useEffect(() => { engineRef.current?.setThrottle(throttle) }, [throttle])
   useEffect(() => {
     engineRef.current?.setGlow(glow)
@@ -87,6 +102,7 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
   const eng = f => () => { setStarted(true); if (engineRef.current) f(engineRef.current) }
   const toggleFree = eng(e => { e.setFreeFlight(!e.freeFlight); setFree(e.freeFlight) })
   const step = tour?.step
+  const model = selected ? modelFor(selected.name) : null
   const captions = {
     overview: ['The Milky Way', `Our galaxy, about 100,000 light-years across. Everything you've photographed inside it lies in one small neighbourhood.`],
     home: ['Home', 'The Sun, on the edge of the Orion Spur, 26,700 light-years from the centre.'],
@@ -137,7 +153,7 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
       )}
 
       {selected && (
-        <div className={`sm-card fly-card ${tour ? 'touring' : ''} ${free ? 'flying' : ''}`} key={selected.id}>
+        <div ref={cardRef} className={`sm-card fly-card ${tour ? 'touring' : ''} ${free ? 'flying' : ''}`} key={selected.id}>
           <button className="sm-card-close" onClick={eng(e => { e.stopTour(); e.select(null) })} aria-label="Close">✕</button>
           {selected.image && (
             <button className="sm-card-thumb" onClick={() => onOpenPhotos(selected.observations)}>
@@ -153,6 +169,13 @@ export default function FlyThrough({ located, modes, fullscreen, setFullscreen, 
             <div className="sm-card-dist">{formatDistance(selected)}</div>
             {step?.hop ? <div className="sm-card-light">{shortLy(step.hop)} from the last stop.</div>
               : !tour && <div className="sm-card-light">{lightTravel(selected)}</div>}
+            {model && selected.image && (
+              <div className="fly-switch" role="group" aria-label="Close-up view">
+                <button className={models ? 'on' : ''} aria-pressed={models} onClick={() => setModels(true)}>3D model</button>
+                <button className={models ? '' : 'on'} aria-pressed={!models} onClick={() => setModels(false)}>My photo</button>
+              </div>
+            )}
+            {model && models && <div className="fly-basis">{BASIS[model.basis]}{model.image?.credit && <span>Image: {model.image.credit}</span>}</div>}
             {near.length > 0 && !tour && (
               <div className="fly-near">
                 <span>Nearest you've photographed</span>

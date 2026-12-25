@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { SkyMapEngine, logR } from './engine.js'
 import { buildTargets, catalogueTargets, TYPE_GROUPS } from './targets.js'
 import FlyThrough from './fly/FlyThrough.jsx'
+import { MODEL_CREDITS } from './fly/models.js'
 import { formatDistance, formatDistanceShort, lightTravel, CONSTELLATIONS } from './format.js'
 import stars from '../../data/skymap/stars.json'
 import constellations from '../../data/skymap/constellations.json'
@@ -257,9 +258,15 @@ export default function SkyMap({ observations, loading, onOpenPhotos }) {
         Positions: OpenNGC (CC BY-SA 4.0) · Stars &amp; constellation lines: d3-celestial / Yale Bright Star Catalogue ·
         Planets: astronomy-engine · Distances are commonly cited published values and can be uncertain by 10–30% ·
         Explore: Milky Way map NASA/JPL-Caltech/R. Hurt (SSC/Caltech) · All-sky view ESA/Gaia/DPAC (CC BY-SA 3.0 IGO) ·
-        Star distances: HYG database (CC BY-SA 4.0) · Nebulae are your own photos given depth: their position, distance and size are
-        real, but the shape along the line of sight is an estimate, since a photo can't record it.
+        Star distances: HYG database (CC BY-SA 4.0) · Position, distance and size are real; a photo can't record
+        depth, so your photos' shape along the line of sight is an estimate. Close-up 3D models start from the images credited below, with stars
+        removed and depth added from published measurements where they exist (each object's card says which).
       </p>
+      <details className="sm-credits">
+        <summary>Image credits for the 3D models</summary>
+        <p>Images from NOIRLab, ESA/Hubble and ESO are used under CC BY 4.0 and were changed: stars removed, reprojected and given depth.</p>
+        <ul>{MODEL_CREDITS.map(c => <li key={c}>{c}</li>)}</ul>
+      </details>
     </div>
   )
 }

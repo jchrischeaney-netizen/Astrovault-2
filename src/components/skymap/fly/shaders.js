@@ -315,3 +315,112 @@ export const LINE_VS = `
 attribute vec4 tint; varying vec4 vT;
 void main() { vT = tint; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = 0.0; }`
 export const LINE_FS = `precision highp float; varying vec4 vT; void main() { gl_FragColor = vec4(vT.rgb * vT.a, 1.0); }`
+
+// ── Detailed models ──
+// Gas: each point is a small soft blob of light. They add up in linear light, so
+// seen from Earth the sum reproduces the observatory image.
+export const GAS_VS = `
+attribute vec4 tint;
+uniform float uPxRad; uniform float uScale; uniform float uMax; uniform float uAlpha; uniform float uSoft;
+varying vec3 vC;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv; gl_Position.z = 0.0;
+  // threads are flagged by a negative radius: they stay crisp, the haze around them blends
+  float soft = tint.a < 0.0 ? 1.0 + (uSoft - 1.0) * 0.45 : 1.25 * uSoft * uSoft;
+  float s = abs(tint.a) * uScale / max(length(mv.xyz), 1e-9) * uPxRad;
+  float show = max(s * (uSoft > 1.0 ? mix(1.0, soft, min((uSoft - 1.0) * 4.0, 1.0)) : 1.0), 0.7);
+  float size = show * 5.2;
+  vC = tint.rgb * (s * s) / (show * show) * uAlpha * (1.0 - smoothstep(uMax * 0.6, uMax * 2.2, size));
+  gl_PointSize = min(size, uMax * 2.2);
+}`
+export const GAS_FS = `
+precision highp float;
+varying vec3 vC;
+void main() {
+  vec2 q = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(q, q);
+  if (r2 > 1.0) discard;
+  gl_FragColor = vec4(vC * (exp(-r2 * 3.38) - 0.034), 0.0);
+}`
+export const GASBLIT_FS = `
+precision highp float;
+varying vec2 vUv; uniform sampler2D uTex; uniform float uExposure;
+void main() {
+  vec3 L = max(texture2D(uTex, vUv).rgb, 0.0) * uExposure;
+  float m = max(L.r, max(L.g, L.b));
+  float k = (1.0 - exp(-m * 1.35)) / max(m, 1e-5);
+  vec3 c = L * k;
+  c = mix(c, vec3(max(c.r, max(c.g, c.b))), 0.55 * smoothstep(1.2, 6.0, m)); // hottest parts go white
+  gl_FragColor = vec4(sqrt(c), 1.0 - exp(-m * 0.9));
+}`
+
+// Galaxies: a disc seen face-on in the map (left half: light, right half: dust),
+// given its real thickness, a central bulge and dust that blocks light.
+// Units: disc radius = 1; y is height above the disc.
+export const DISC_FS = COMMON + `
+varying vec3 vL;
+uniform sampler2D uTex; uniform sampler3D uNoise; uniform vec3 uEye; uniform vec3 uHalf3; uniform float uAlpha; uniform float uFrame;
+uniform vec3 uBulgeCol; uniform vec4 uBulge; uniform vec2 uHeight; uniform float uDust; uniform float uTexel; uniform float uPix;
+void main() {
+  vec3 d = normalize(vL - uEye);
+  vec3 inv = 1.0 / (abs(d) + 1e-6) * sign(d + 1e-9);
+  vec3 a = (-uHalf3 - uEye) * inv, b = (uHalf3 - uEye) * inv;
+  vec3 mn = min(a, b), mx = max(a, b);
+  float t0 = max(max(mn.x, max(mn.y, mn.z)), 0.0), t1 = min(mx.x, min(mx.y, mx.z));
+  if (t1 <= t0) discard;
+  float j = fract(ign(gl_FragCoord.xy) + uFrame * 0.61803);
+  vec3 L = vec3(0.0), T = vec3(1.0);
+  float t = t0, least = (t1 - t0) / float(DSTEPS);
+  for (int i = 0; i < DSTEPS * 2; i++) {
+    float y0 = abs(uEye.y + d.y * t);
+    float dt = max(0.25 * least, min(least * 3.0, 0.004 + 0.22 * y0 / max(abs(d.y), 0.15)));
+    float ts = t + dt * j;
+    if (ts > t1) break;
+    vec3 p = uEye + d * ts;
+    float r = length(p.xz);
+    vec2 uv = clamp(p.xz / uHalf3.xz * 0.5 + 0.5, 0.002, 0.998);
+    float lod = clamp(log2(max(dt * sqrt(1.0 - d.y * d.y) * 0.4, ts * uPix) / uTexel), 0.0, 6.0);
+    vec3 col = textureLod(uTex, vec2(uv.x * 0.5, uv.y), lod).rgb;
+    float dust = textureLod(uTex, vec2(uv.x * 0.5 + 0.5, uv.y), lod).r;
+    col *= col;
+    float sm = 0.5 * dt * abs(d.y);
+    float n = textureLod(uNoise, p * vec3(3.1, 9.0, 3.1), 0.0).r * 0.6 + textureLod(uNoise, p * vec3(9.7, 21.0, 9.7), 0.0).r * 0.4;
+    // finer texture appears as you close in, where the map runs out of pixels
+    float foot = max(dt * 0.5, ts * uPix);
+    float n2 = textureLod(uNoise, p * vec3(33.0, 60.0, 33.0), 0.0).r - 0.5, n3 = textureLod(uNoise, p * vec3(104.0, 160.0, 104.0), 0.0).r - 0.5;
+    n += 0.55 * n2 * smoothstep(0.02, 0.006, foot) + 0.45 * n3 * smoothstep(0.007, 0.002, foot);
+    float clump = smoothstep(0.30, 0.70, n);
+    float h = sqrt(uHeight.x * uHeight.x + sm * sm), hd = sqrt(uHeight.y * uHeight.y + sm * sm);
+    float disk = sech2(p.y / h) / (2.0 * h), thin = sech2(p.y / hd) / (2.0 * hd);
+    float fade = smoothstep(1.0, 0.86, r / uHalf3.x);
+    float m = sqrt(r * r + p.y * p.y / (uBulge.y * uBulge.y));
+    vec3 bul = uBulgeCol * uBulge.z * exp(-m / uBulge.x) / (2.0 * uBulge.x);
+    float rim = smoothstep(1.0, 0.45, abs(p.y) / uHalf3.y) * smoothstep(1.0, 0.6, r / uHalf3.x); // no hard edge to the glow
+    vec3 em = col * disk * fade * (0.62 + 0.76 * clump) + (bul + uBulgeCol * uBulge.w * exp(-m * 2.6)) * rim;
+    vec3 kap = vec3(0.66, 0.90, 1.22) * dust * uDust * thin * fade * (0.45 + 1.1 * clump);
+    vec3 st = exp(-kap * dt);
+    L += T * em * dt * (0.5 + 0.5 * st);
+    T *= st;
+    t += dt;
+  }
+  float m = max(L.r, max(L.g, L.b));
+  vec3 c = sqrt(L * (1.0 - exp(-m * 1.5)) / max(m, 1e-5));
+  gl_FragColor = vec4(c, clamp(1.0 - dot(T, vec3(0.3333)) + min(m, 0.6), 0.0, 1.0)) * uAlpha;
+}`
+
+// Individual stars of a cluster
+export const MEMBER_VS = `
+attribute vec4 tint;
+uniform float uDpr; uniform float uPx; uniform float uAlpha; uniform float uGrow;
+varying vec3 vColor; varying float vA; varying float vS;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv; gl_Position.z = 0.0;
+  float a = tint.a, k = sqrt(uPx / 300.0) * mix(1.0, uGrow, a * a);
+  float s = (0.9 + 1.4 * a + 6.5 * a * a * a) * k;
+  float show = clamp(s, 1.0, 26.0 * uGrow);
+  vA = uAlpha * min(1.0, s * s / (show * show)) * clamp(0.10 + 1.25 * a, 0.0, 1.0);
+  vColor = tint.rgb; vS = show * uDpr;
+  gl_PointSize = vS;
+}`

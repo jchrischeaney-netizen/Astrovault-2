@@ -12,6 +12,8 @@ import SIZES from '../../../data/skymap/sizes.json'
 import { PhotoLoader } from './photoLoader.js'
 import { syntheticLayers } from './photoVolume.js'
 import * as S from './shaders.js'
+import { modelFor } from './models.js'
+import { buildModel } from './modelBuilder.js'
 import mwColorUrl from '../../../assets/galaxy/mw-color.webp'
 import mwDataUrl from '../../../assets/galaxy/mw-data.webp'
 import gaiaUrl from '../../../assets/galaxy/gaia-sky.webp'
@@ -114,6 +116,7 @@ export class FlyEngine {
     this.showLabels = true
     this.showLinks = true
     this.glow = 0.7
+    this.useModels = true
     this.freeFlight = false
     this.keys = new Set()
     this.stick = { x: 0, y: 0, lift: 0 }
@@ -122,6 +125,7 @@ export class FlyEngine {
     this.quality = 1
     this.frame = 0
     this.textures = []
+    this.workers = new Set()
     this.reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     this.idle = 0
     this.sway = !this.reduced
@@ -175,6 +179,7 @@ export class FlyEngine {
     const target = type => new THREE.WebGLRenderTarget(4, 4, { type, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false })
     this.galRT = target(THREE.HalfFloatType)
     this.volRT = target(THREE.UnsignedByteType)
+    this.gasRT = target(THREE.HalfFloatType)
     const pass = m => { const s = new THREE.Scene(); const q = new THREE.Mesh(this.quad, m); q.frustumCulled = false; s.add(q); return s }
     const tan = new THREE.Vector2()
     this.tan = tan
@@ -195,6 +200,10 @@ export class FlyEngine {
     this.compScene = pass(this.compMat)
     this.blitMat = this.over(S.QUAD_VS, S.BLIT_FS, { uTex: { value: this.volRT.texture }, uTexel: { value: new THREE.Vector2() } })
     this.blitScene = pass(this.blitMat)
+
+    this.gasBlit = this.over(S.QUAD_VS, S.GASBLIT_FS, { uTex: { value: this.gasRT.texture }, uExposure: { value: 1 } })
+    this.gasBlitScene = pass(this.gasBlit)
+    this.gasScene = new THREE.Scene()   // detailed gas models, summed in linear light
 
     this.scene = new THREE.Scene()      // background points, sprites, lines
     this.volScene = new THREE.Scene()   // ray-marched objects
@@ -339,7 +348,9 @@ export class FlyEngine {
       yaw: Math.atan2(ez.x, ez.z), pitch: Math.asin(clamp(ez.y, -1, 1)),
       form: g === 'planetary' || (g === 'snr' && size[0] < 12) ? 1 : g === 'globular' || elliptical ? 3 : g === 'galaxy' ? 2 : 0,
       beyond: t.distanceLy > HOME_LIMIT_LY, seed: hash(t.id), layers: null, full: null, vol: null,
+      model: modelFor(t.name), det: null, detA: 0,
     }
+    o.mr = o.model ? D * Math.tan(o.model.r / 60 * Math.PI / 180) : R // radius of the detailed model
     return o
   }
 
@@ -408,7 +419,7 @@ export class FlyEngine {
     if (o.form === 3 && o.group === 'globular') {
       // the crowded core can't be separated into stars in a photo: fill in a Plummer sphere
       for (let i = 0; i < 3200; i++) {
-        const q = Math.min(0.34 * l.extent / Math.sqrt((r() + 1e-3) ** (-2 / 3) - 1 + 1e-4), l.extent * 2.2)
+        const q = Math.min(0.34 * l.extent / Math.sqrt(Math.max((r() + 1e-3) ** (-2 / 3) - 1, 1e-4)), l.extent * 2.2)
         const a = r() * 6.2832, y = r() * 2 - 1, c = Math.sqrt(1 - y * y), w = r()
         field.push({ x: l.centre[0] + q * c * Math.cos(a), y: l.centre[1] + q * y, z: q * c * Math.sin(a), f: 0.04 + 0.32 * r() ** 4, c: [1, lerp(0.78, 0.95, w), lerp(0.55, 0.95, w)] })
       }
@@ -436,6 +447,170 @@ export class FlyEngine {
     o.vol = { mesh, m, pts, sm, scale, half, tex, own: !!o.full, born: performance.now() }
   }
 
+  // ── Detailed models, shown once you are close ──
+  runModel(job) {
+    return new Promise((ok, no) => {
+      let w
+      try { w = new Worker(new URL('./modelWorker.js', import.meta.url), { type: 'module' }) } catch { buildModel(job).then(ok, no); return }
+      const end = () => { w.terminate(); this.workers.delete(w) }
+      this.workers.add(w)
+      w.onmessage = ({ data }) => { end(); if (data.error) buildModel(job).then(ok, no); else ok(data.out) }
+      w.onerror = () => { end(); buildModel(job).then(ok, no) }
+      w.postMessage(job)
+    })
+  }
+
+  loadModel(o) {
+    const m = o.model
+    if (!m || !this.useModels || o.det || o.detPending) return
+    o.detPending = true
+    const am = o.D * Math.PI / 180 / 60                       // kly per arcminute at the object
+    const [px, py] = m.image ? this.skyOffset(o, m.image) : [0, 0]
+    const light = Math.min(this.w, this.h) < 600 || window.matchMedia?.('(pointer: coarse)').matches
+    const job = { kind: m.kind, seed: o.seed }
+    if (m.kind === 'globular') Object.assign(job, { core: m.core, tidal: m.tidal, blue: m.blue, count: light ? 45000 : 90000 })
+    else if (m.kind === 'gas') {
+      let geo = m.geo
+      if (m.sphere) {
+        const [sx, sy] = this.skyOffset(o, m.sphere)
+        geo = { form: 'shell', at: [sx, sy], axes: [m.sphere.r, m.sphere.r, m.sphere.r], thick: 0.06, front: 0.6 }
+      }
+      Object.assign(job, { url: new URL(m.url, location.href).href, span: m.image.span, geo, relief: m.relief, offset: [px, py], count: light ? 260000 : 560000, reach: this.viewOf(o).d / am })
+    }
+    const done = make => { o.detPending = false; if (this.dead || this.byId.get(o.id) !== o) return; o.det = make(); o.det.am = am }
+    const fail = e => { console.warn('Model unavailable', o.name, e); o.detPending = 'failed' }
+    if (m.kind === 'disc') {
+      const t = new THREE.TextureLoader().load(m.url, () => done(() => this.discModel(o, m, t, [px, py])), undefined, fail)
+      t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4
+      return
+    }
+    this.runModel(job).then(out => done(() => {
+      const globular = m.kind === 'globular'
+      const mat = globular
+        ? this.add(S.MEMBER_VS, S.STAR_FS, { uDpr: { value: this.dpr }, uPx: { value: 1 }, uAlpha: { value: 0 }, uGrow: { value: 1 } })
+        : this.add(S.GAS_VS, S.GAS_FS, { uPxRad: { value: 1 }, uScale: { value: 1 }, uMax: { value: 120 }, uSoft: { value: 1 }, uAlpha: { value: 0 } })
+      const pts = this.points({ position: [out.pos, 3], tint: [out.tint, 4] }, mat)
+      pts.matrixAutoUpdate = false
+      const parts = [{ scene: globular ? this.frontScene : this.gasScene, obj: pts, mat }]
+      if (!globular && m.image.stars) parts.push(this.fieldStars(o, m, [px, py]))
+      for (const p of parts) p.scene.add(p.obj)
+      return { kind: m.kind, parts }
+    })).catch(fail)
+  }
+
+  // where a sky position falls on the object's own plane, in arcminutes west and north
+  skyOffset(o, at) {
+    const D = Math.PI / 180, d0 = o.t.dec * D, d = at.dec * D, da = (at.ra - o.t.ra) * D
+    const c = Math.sin(d0) * Math.sin(d) + Math.cos(d0) * Math.cos(d) * Math.cos(da)
+    return [-Math.cos(d) * Math.sin(da) / c / D * 60, (Math.cos(d0) * Math.sin(d) - Math.sin(d0) * Math.cos(d) * Math.cos(da)) / c / D * 60]
+  }
+  // west, north and Earthward directions at the object, in scene coordinates
+  skyBasis(o) {
+    if (o.sky) return o.sky
+    const at = (ra, dec) => new THREE.Vector3(...galToScene(eqToGal(eqUnit(ra, dec))))
+    const z = at(o.t.ra, o.t.dec).negate()
+    const n = at(o.t.ra, Math.min(o.t.dec + 0.01, 90)).add(z)
+    n.addScaledVector(z, -n.dot(z)).normalize()
+    const w = new THREE.Vector3().crossVectors(n, z).normalize()
+    return (o.sky = { w, n, z, m: new THREE.Matrix4().makeBasis(w, n, z) })
+  }
+
+  // the brightest stars in the image: [west, north, size, r, g, b] each
+  fieldStars(o, m, [px, py]) {
+    const st = m.image.stars, n = Math.floor(st.length / 6), r = rng(o.seed + 3), p = new Float32Array(n * 3), t = new Float32Array(n * 4)
+    for (let i = 0; i < n; i++) {
+      const [x, y, s, a, b, c] = st.slice(i * 6, i * 6 + 6)
+      const q = Math.sqrt(-2 * Math.log(r() + 1e-9)) * Math.cos(6.2832 * r())
+      p.set([x + px, y + py, clamp(q * m.r * (s > 0.5 ? 0.22 : 0.55), -m.r * 1.3, m.r * 0.9)], i * 3)
+      t.set([a / 255, b / 255, c / 255, s], i * 4)
+    }
+    const mat = this.add(S.MEMBER_VS, S.STAR_FS, { uDpr: { value: this.dpr }, uPx: { value: 1 }, uAlpha: { value: 0 }, uGrow: { value: m.stars || 1 } })
+    const obj = this.points({ position: [p, 3], tint: [t, 4] }, mat)
+    obj.matrixAutoUpdate = false
+    return { scene: this.frontScene, obj, mat }
+  }
+
+  discModel(o, m, tex, at) {
+    const D = Math.PI / 180, i = m.inc * D, f = m.image.fill || 1.25
+    const dir = a => new THREE.Vector3(-Math.sin(a * D), Math.cos(a * D), 0)
+    const major = dir(m.pa), minor = dir(m.near).multiplyScalar(Math.cos(i)).add(new THREE.Vector3(0, 0, Math.sin(i)))
+    const normal = new THREE.Vector3().crossVectors(minor, major).normalize()
+    const half = new THREE.Vector3(f, 0.55, f)
+    const [len, flat, bright, halo] = m.bulge, bc = m.image.bulge || [1, 0.86, 0.66]
+    const mat = this.over(S.VOLUME_VS, S.DISC_FS, {
+      uTex: { value: tex }, uNoise: { value: this.noise }, uEye: { value: new THREE.Vector3() }, uHalf3: { value: half }, uAlpha: { value: 0 }, uFrame: { value: 0 },
+      uBulgeCol: { value: new THREE.Vector3(...bc) }, uBulge: { value: new THREE.Vector4(len, flat, bright, halo) }, uHeight: { value: new THREE.Vector2(0.028, 0.011) },
+      uDust: { value: m.dust ?? 1.5 }, uTexel: { value: 2 * f / (tex.image.width / 2) }, uPix: { value: 0.001 },
+    }, { side: THREE.BackSide, defines: { DSTEPS: 56 } })
+    const obj = new THREE.Mesh(this.boxGeo, mat)
+    obj.frustumCulled = false; obj.matrixAutoUpdate = false
+    this.volScene.add(obj)
+    return { kind: 'disc', tex, half, at, basis: new THREE.Matrix4().makeBasis(major, normal, minor), parts: [{ scene: this.volScene, obj, mat }] }
+  }
+
+  freeModel(o) {
+    if (!o.det) return
+    for (const p of o.det.parts) { p.scene.remove(p.obj); p.mat.dispose(); if (p.obj.geometry !== this.boxGeo) p.obj.geometry.dispose() }
+    o.det.tex?.dispose()
+    o.det = null; o.detA = 0
+  }
+
+  setModels(on) {
+    this.useModels = on
+    const o = this.selectedId && this.byId.get(this.selectedId)
+    if (o) { this.loadModel(o); if (!this.freeFlight && !this.flight && o.true > this.h * 0.15) this.flyTo({ ...this.viewOf(o), yaw: this.cam.yaw, pitch: this.cam.pitch }, { min: 0.8, max: 2 }) }
+  }
+
+  placeModels(pxRad) {
+    this.gasOn = this.discOn = false
+    const t = performance.now(), ease = this.instant ? 1 : 1 - Math.exp(-Math.min(0.12, (t - (this.placedAt ?? t)) / 1000) * 4.5)
+    this.placedAt = t
+    const near = this.useModels ? this.objects.filter(o => o.model && o.true > 30 && (o.front || o.cd < o.mr * 3)) : []
+    near.sort((a, b) => (b.id === this.selectedId) - (a.id === this.selectedId) || b.true - a.true)
+    const m = Math.min(this.w, this.h), twins = new Set(), keep = new Set()
+    for (const o of near) {
+      if (twins.has(o.model.id) || keep.size >= 3) continue
+      twins.add(o.model.id); keep.add(o)
+    }
+    for (const o of this.objects) {
+      if (!o.model) continue
+      const on = keep.has(o)
+      if (!on && o.det && (o.true < 14 || !this.useModels || twins.has(o.model.id))) this.freeModel(o)
+      if (on && (o.id === this.selectedId ? !this.flight || o.true > 30 : o.true > m * 0.1)) this.loadModel(o)
+      // the photo leads the way in; the model takes over as you arrive
+      const big = o.mr / Math.max(o.cd, 1e-12) * pxRad / m
+      const want = on && o.det ? smooth(0.15, 0.30, big) : 0
+      o.detA = Math.abs(want - o.detA) < 0.01 ? want : o.detA + (want - o.detA) * ease
+      if (!o.det) continue
+      const a = o.detA, shown = a > 0.004
+      for (const p of o.det.parts) p.obj.visible = shown
+      if (!shown) continue
+      const { w, n, z, m: basis } = this.skyBasis(o), am = o.det.am
+      const off = new THREE.Vector3(o.pos[0] - this.P[0], o.pos[1] - this.P[1], o.pos[2] - this.P[2])
+      if (o.det.kind === 'disc') {
+        const { half, at } = o.det, k = o.model.r * am, u = o.det.parts[0].mat.uniforms
+        off.addScaledVector(w, at[0] * am).addScaledVector(n, at[1] * am)
+        const B = new THREE.Matrix4().multiplyMatrices(basis, o.det.basis)
+        o.det.parts[0].obj.matrix.copy(B).scale(new THREE.Vector3(half.x * k, half.y * k, half.z * k)).setPosition(off)
+        const e = B.elements, dot = c => -(off.x * e[c] + off.y * e[c + 1] + off.z * e[c + 2]) / k
+        u.uEye.value.set(dot(0), dot(4), dot(8)); u.uAlpha.value = a; u.uFrame.value = this.frame % 64; u.uPix.value = 2 * HALF_TAN / this.volRT.height
+        o.det.parts[0].obj.renderOrder = -o.cd
+        this.discOn = true
+        continue
+      }
+      for (const p of o.det.parts) {
+        p.obj.matrix.copy(basis).scale(new THREE.Vector3(am, am, am)).setPosition(off)
+        const u = p.mat.uniforms
+        u.uAlpha.value = a
+        if (u.uPx) u.uPx.value = clamp(big * m, 20, 2200)
+        if (u.uPxRad) { u.uPxRad.value = this.gasRT.height / 2 / HALF_TAN; u.uScale.value = am; u.uMax.value = this.gasRT.height * 0.16
+          // from the side the points spread out: widen them so the gas stays smooth
+          const c = -off.dot(z) / Math.max(o.cd, 1e-12)
+          u.uSoft.value = 1 + 0.75 * smooth(0.03, 0.35, 1 - Math.abs(c)) + 0.7 * smooth(0.5, 1.6, big); this.gasOn = true }
+      }
+    }
+  }
+
   freeVolume(o) {
     if (!o.vol) return
     this.volScene.remove(o.vol.mesh); this.frontScene.remove(o.vol.pts)
@@ -444,7 +619,7 @@ export class FlyEngine {
     o.vol = null
   }
   freeObject(o) {
-    this.freeVolume(o)
+    this.freeVolume(o); this.freeModel(o)
     this.scene.remove(o.sprite)
     o.sprite.material.dispose()
     o.tex?.dispose()
@@ -463,7 +638,7 @@ export class FlyEngine {
   viewOf(o, turn = 0) {
     const l = o.full || o.layers
     const fit = Math.min(1, this.camera.aspect) * HALF_TAN
-    const reach = o.R * (l ? clamp(0.8 / l.extent, 0.9, 1.5) : 1.2)
+    const reach = this.useModels && o.model ? o.mr : o.R * (l ? clamp(0.8 / l.extent, 0.9, 1.5) : 1.2)
     return { F: [...o.pos], yaw: o.yaw + turn, pitch: clamp(o.pitch, -PITCH_MAX, PITCH_MAX), d: Math.max(reach / fit * 1.12, D_MIN * 10) }
   }
   overview() {
@@ -749,6 +924,7 @@ export class FlyEngine {
     const gs = 0.62 * q * cap, vs = Math.min(this.dpr, 1.25) * q * cap
     this.galRT.setSize(Math.max(8, Math.round(this.w * gs)), Math.max(8, Math.round(this.h * gs)))
     this.volRT.setSize(Math.max(8, Math.round(this.w * vs)), Math.max(8, Math.round(this.h * vs)))
+    this.gasRT.setSize(this.volRT.width, this.volRT.height)
     this.compMat.uniforms.uTexel.value.set(1 / this.galRT.width, 1 / this.galRT.height)
     this.blitMat.uniforms.uTexel.value.set(1 / this.volRT.width, 1 / this.volRT.height)
   }
@@ -825,7 +1001,7 @@ export class FlyEngine {
     camera.updateMatrixWorld(true)
     this.rot.setFromMatrix4(camera.matrixWorld)
     // with an info card open on a tall screen, frame things in the space above it
-    const lift = this.selectedId && !this.freeFlight && this.h > this.w ? Math.round(this.h * 0.13) : 0
+    const lift = this.selectedId && !this.freeFlight && this.h > this.w ? Math.round(clamp((this.covered?.() ?? 0) / 2 - 45, this.h * 0.1, this.h * 0.28)) : 0
     if (Math.abs(lift - this.lift) > 0.5) {
       this.lift += (lift - this.lift) * 0.08
       if (Math.abs(lift - this.lift) < 1) this.lift = lift
@@ -879,11 +1055,20 @@ export class FlyEngine {
       d.m.uniforms.uOffset.value.set(...P.map(v => { const q = v / d.box; return q - Math.floor(q) }))
     }
 
+    this.placeModels(pxRad)
     this.placeObjects(pxRad)
     this.placeLines()
     R.render(this.scene, camera)
 
-    if (this.active.length) {
+    if (this.gasOn) {
+      R.setRenderTarget(this.gasRT)
+      R.setClearColor(0, 0)
+      R.clear()
+      R.render(this.gasScene, camera)
+      R.setRenderTarget(null)
+      R.render(this.gasBlitScene, camera)
+    }
+    if (this.active.length || this.discOn || this.objects.some(o => o.detA > 0.004)) {
       R.setRenderTarget(this.volRT)
       R.setClearColor(0, 0)
       R.clear()
@@ -937,8 +1122,8 @@ export class FlyEngine {
       if (!o.vol) this.makeVolume(o)
       if (!o.vol) { o.volA = 0; continue }
       const v = o.vol
-      const fade = v.first ? 1 : smooth(26, 44, o.true)
-      o.volA = fade
+      const fade = smooth(26, 44, o.true) * (1 - o.detA)
+      o.volA = Math.max(fade, o.detA)
       v.mesh.visible = v.pts.visible = fade > 0.001
       if (!v.mesh.visible) continue
       const off = new THREE.Vector3(o.pos[0] - this.P[0], o.pos[1] - this.P[1], o.pos[2] - this.P[2])
@@ -955,7 +1140,7 @@ export class FlyEngine {
     }
     // small photos: never below a readable size, but crowding shrinks them to a glow
     const placed = []
-    const front = this.active.find(o => o.true > this.h * 0.14 && o.front) || null
+    const front = this.objects.find(o => (o.detA > 0.5 || this.active.includes(o)) && o.true > this.h * 0.14 && o.front) || null
     const order = [...this.objects].sort((a, b) => (b.id === this.selectedId) - (a.id === this.selectedId) || b.true - a.true || a.cd - b.cd)
     const base = clamp(Math.min(this.w, this.h) * 0.037, 17, 28)
     for (const o of order) {
@@ -1066,13 +1251,14 @@ export class FlyEngine {
     this.off.forEach(f => f())
     this.ro.disconnect()
     this.loader.dispose()
+    for (const w of this.workers) w.terminate()
     for (const o of this.objects) this.freeObject(o)
-    for (const sc of [this.scene, this.galScene, this.compScene, this.blitScene]) {
+    for (const sc of [this.scene, this.galScene, this.compScene, this.blitScene, this.gasBlitScene]) {
       sc.traverse(m => { if (m.geometry) { m.geometry.dispose(); m.material.dispose() } })
     }
     this.boxGeo.dispose(); this.noise.dispose()
     this.textures.forEach(t => t.dispose())
-    this.galRT.dispose(); this.volRT.dispose()
+    this.galRT.dispose(); this.volRT.dispose(); this.gasRT.dispose()
     this.renderer.dispose()
     this.renderer.forceContextLoss()
     this.renderer.domElement.remove()

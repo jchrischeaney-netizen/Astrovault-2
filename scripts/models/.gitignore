@@ -1,0 +1,6 @@
+raw/
+dss/
+out/
+__pycache__/
+gal?.json
+align?.json
