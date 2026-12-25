@@ -848,7 +848,7 @@ export class FlyEngine {
     }
     let steps
     if (region === 'solar') {
-      const mine = this.solar.list.filter(o => o.photoKey && !SOLAR_TOUR.includes(o.id)).map(o => o.id)
+      const mine = this.solar.list.filter(o => o.mine && !SOLAR_TOUR.includes(o.id)).map(o => o.id)
       steps = [{ kind: 'solar' }, ...SOLAR_TOUR.flatMap(id => [id, ...mine.filter(m => this.solar.byId.get(m).parent?.id === id)]).map(id => ({ kind: 'body', id }))]
     } else if (region === 'galaxies') {
       const far = go(this.objects.filter(o => o.beyond), SUN)
@@ -1403,7 +1403,7 @@ export class FlyEngine {
     const size = el => { if (!el._w) { el.style.display = 'block'; el._w = el.offsetWidth; el._h = el.offsetHeight; el._on = 1 } }
     if (this.solar.active) {
       const m = Math.min(this.w, this.h)
-      const rank = o => (o.id === this.selectedId ? 9 : 0) + (o.photoKey ? 3 : 0) + (o.parent ? 0 : 2)
+      const rank = o => (o.id === this.selectedId ? 9 : 0) + (o.mine ? 3 : 0) + (o.parent ? 0 : 2)
       for (const o of [...this.solar.list].sort((a, b) => rank(b) - rank(a) || a.cd - b.cd)) {
         const seen = o.parent ? Math.min(1, o.apart / 34) : 1
         if (!this.showLabels || !o.vis || o.gone || o.over || seen < 0.95 || o.true > m * 0.14 || (o.dot < 0.05 && o.true < 2 && !(o.photoA > 0.5))) { hide(o.el); continue }

@@ -132,17 +132,18 @@ export class SolarSystem {
     this.scene.add(this.beltPts)
   }
 
-  // ── Your photos of the Sun, Moon and planets ──
+  // ── Your photos of the Sun and Moon (planets always use the models: they are too small in most photos) ──
   setTargets(targets) {
     this.targets = new Map(targets.filter(t => t.solar).map(t => [t.id, t]))
     for (const o of this.list) {
       const t = this.targets.get(o.id)
-      const key = t?.image || null
+      o.mine = !!t?.image
+      o.el.firstChild.style.color = o.mine ? '#fff1b8' : o.color
+      const key = o.id === 'Sun' || o.id === 'Moon' ? t?.image || null : null
       if (o.photoKey === key) continue
       o.photoKey = key
       if (o.photo) { this.scene.remove(o.photo); o.photo.material.uniforms.uTex.value?.dispose(); o.photo.material.dispose(); o.photo = null }
       o.photoState = null
-      o.el.firstChild.style.color = key ? '#fff1b8' : o.color
     }
   }
   async loadPhoto(o) {
