@@ -32,9 +32,9 @@ def face(t):
         th=np.arctan2(q,a); rs=np.random.default_rng(3+len(t)); nz=lambda s_: cv2.resize(rs.random((s_,s_)).astype(np.float32),(m,m),interpolation=cv2.INTER_CUBIC)
         fb=sum(nz(s_)*w_ for s_,w_ in((14,.3),(40,.3),(110,.25),(260,.15))); clump=np.clip((fb-.33)*3,0,1.9); ph=th*2-5.2*np.log(rr+.05)+nz(6)*1.6
         arm=(.5+.5*np.cos(ph))**2; rings=[(.24,.03,.8),(.46,.05,1.6),(.66,.05,.7)] if t=='M31' else [(.34,.06,.8),(.62,.1,.9)]
-        rg=sum(w_*np.exp(-((rr-r0-.025*np.sin(th*2+r0*9))/s_)**2) for r0,s_,w_ in rings); amt=(rg*.75+arm*.45)*np.clip((rr-.12)/.15,0,1)
+        rg=sum(w_*np.exp(-((rr-r0-.025*np.sin(th*2+r0*9))/s_)**2) for r0,s_,w_ in rings); amt=(rg*.75+arm*.45)*np.clip((rr-.12)/.15,0,1)*np.clip((1.05-rr)/.4,0,1)
         lin=lin*(.62+.55*amt*clump)[...,None]+(amt*clump*np.exp(-rr*1.6)*.085)[...,None]*np.array([.55,.78,1.25])
-        hii=np.clip((nz(330)-.9)*14,0,1)*amt; lin=lin+hii[...,None]*np.array([.75,.16,.3])*.35
+        hii=cv2.GaussianBlur((np.clip((nz(330)-.93)*14,0,1)*np.clip(rg,0,1)*np.exp(-np.clip(rr-.4,0,None)*5)).astype(np.float32),(0,0),1.6); lin=lin+hii[...,None]*np.array([.75,.2,.34])*.3 # pink clouds, only along the rings
         extra=np.clip((np.roll(amt*clump,int(m*.012),0)*.55-.25),0,1)*np.exp(-rr*.8)
     else: extra=0
     # dust: places darker and redder than their surroundings
