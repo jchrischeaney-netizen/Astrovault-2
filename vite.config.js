@@ -30,6 +30,12 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg}'],
         runtimeCaching: [
           {
+            // galaxy textures and star data (hashed names), kept after first use
+            urlPattern: /\/assets\/.*\.(webp|bin)$/,
+            handler: 'CacheFirst',
+            options: { cacheName: 'sky-assets', expiration: { maxEntries: 12 } }
+          },
+          {
             urlPattern: /^\/api\//,
             handler: 'NetworkFirst',
             options: { cacheName: 'api-cache', expiration: { maxEntries: 50, maxAgeSeconds: 300 } }

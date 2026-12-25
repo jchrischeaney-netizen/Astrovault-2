@@ -51,8 +51,8 @@ export function lightTravel(t) {
   const captureYear = new Date(String(t.observations?.[0]?.capture_date || Date.now()).slice(0, 10)).getFullYear() || new Date().getFullYear()
   const year = captureYear - d
   let when
-  if (year > 0) when = `around AD ${fmt(Math.round(year))}`
-  else if (d < 5500) when = `around ${fmt(Math.round(-year))} BC`
+  if (year > 0) when = `around AD ${Math.round(year)}`
+  else if (d < 5500) when = `around ${Math.round(-year)} BC`
   else if (d < 12000) when = `around ${fmt(Math.round(-year / 100) * 100)} BC, as the last Ice Age was ending`
   else if (d < 100000) when = 'during the last Ice Age'
   else if (d < 300000) when = 'as the first modern humans were appearing'

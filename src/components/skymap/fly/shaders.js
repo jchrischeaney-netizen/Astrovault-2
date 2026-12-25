@@ -1,0 +1,311 @@
+// GLSL for the galaxy fly-through. All positions are in thousands of
+// light-years (kly) relative to the camera. Depth is never used: scales run from
+// a fraction of a light-year to hundreds of millions, so vertex shaders pin z.
+
+export const MAP_WIDTH = 138.7 // kly spanned by the face-on map (5600 px, Sun at 1078 px)
+
+export const QUAD_VS = `
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`
+
+const COMMON = `
+precision highp float;
+precision highp sampler3D;
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+float sech2(float x) { float e = exp(-abs(x)); float s = 2.0 * e / (1.0 + e * e); return s * s; }
+`
+
+// Volume rendering of the Milky Way: NASA's face-on map gives the surface
+// brightness; a vertical profile turns it into a disc with a thick central
+// bar, and a thinner dust layer absorbs the light behind it.
+export const GALAXY_FS = COMMON + `
+varying vec2 vUv;
+uniform sampler2D uMap; uniform sampler2D uData; uniform sampler3D uNoise;
+uniform vec3 uCam; uniform mat3 uRot; uniform vec2 uTan; uniform vec2 uShift; uniform float uPix; uniform float uFrame;
+const float W = ${MAP_WIDTH.toFixed(1)};
+const float RMAX = 64.0;
+const float YMAX = 5.5;
+void main() {
+  vec3 d = normalize(uRot * vec3((vUv * 2.0 - 1.0) * uTan + uShift, -1.0));
+  // cylinder |y| < YMAX, r < RMAX
+  float a = dot(d.xz, d.xz), b = dot(uCam.xz, d.xz), c = dot(uCam.xz, uCam.xz) - RMAX * RMAX;
+  float disc = b * b - a * c;
+  if (disc < 0.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  float sq = sqrt(disc);
+  float t0 = (-b - sq) / max(a, 1e-6), t1 = (-b + sq) / max(a, 1e-6);
+  float iy = 1.0 / (abs(d.y) < 1e-5 ? 1e-5 : d.y);
+  float ya = (-YMAX - uCam.y) * iy, yb = (YMAX - uCam.y) * iy;
+  t0 = max(max(t0, min(ya, yb)), 0.0); t1 = min(t1, max(ya, yb));
+  if (t1 <= t0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+
+  vec3 L = vec3(0.0), T = vec3(1.0);
+  float j = fract(ign(gl_FragCoord.xy) + uFrame * 0.61803);
+  float t = t0, dt = 0.0;
+  for (int i = 0; i < STEPS; i++) {
+    float y0 = abs(uCam.y + d.y * t);
+    dt = 0.07 + 0.26 * y0 + 0.05 * (t - t0);
+    float ts = t + dt * j;
+    if (ts > t1) break;
+    vec3 p = uCam + d * ts;
+    float r = length(p.xz);
+    vec2 uv = vec2(0.5 - p.x / W, 0.5 + p.z / W);
+    float lod = clamp(log2(max(dt * 0.45 * (1.0 - abs(d.y) * 0.8), ts * uPix) / 0.0677), 0.0, 8.0);
+    vec3 col = textureLod(uMap, uv, lod).rgb;
+    vec3 dat = textureLod(uData, uv, lod).rgb;
+    col = max(col - 0.012, 0.0);
+    float cl = dot(col, vec3(0.3, 0.59, 0.11));
+    col *= col * (0.10 + 1.95 * cl); // deepen the space between the arms
+    // widen thin layers to the step size so none is stepped over
+    float sm = 0.45 * dt * abs(d.y);
+    float bulge = exp(-r * r / 60.0);
+    float h = sqrt(pow(0.42 + 1.75 * bulge, 2.0) + sm * sm);
+    float hd = sqrt(0.0196 + sm * sm);
+    float disk = sech2(p.y / h) / (2.0 * h);
+    float thin = sech2(p.y / hd) / (2.0 * hd);
+    float n = textureLod(uNoise, p * 0.23, 0.0).r * 0.6 + textureLod(uNoise, p * 0.83, 0.0).r * 0.4;
+    float clump = smoothstep(0.36, 0.66, n);
+    // nearby, the haze would resolve into separate stars; keep only its structure
+    float nearby = 1.0 - smoothstep(1.0, 21.0, ts);
+    col *= mix(1.0, 0.03 + 0.42 * clump * clump, nearby);
+    float smoothDust = 0.75 * exp(-r / 17.0) * smoothstep(62.0, 40.0, r) * (0.25 + 1.5 * clump);
+    float kap = (dat.r * 1.5 * (0.45 + clump) + smoothDust) * thin;
+    vec3 em = col * disk
+      + vec3(1.0, 0.20, 0.32) * dat.g * 0.6 * thin * (0.4 + clump) * smoothstep(3.0, 16.0, ts)
+      + vec3(0.42, 0.62, 1.0) * dat.b * dat.b * 0.22 * thin;
+    vec3 ext = vec3(0.62, 0.86, 1.2) * kap;
+    vec3 st = exp(-ext * dt);
+    L += T * em * dt * (0.5 + 0.5 * st);
+    T *= st;
+    t += dt;
+    if (max(T.r, max(T.g, T.b)) < 0.01) break;
+  }
+  gl_FragColor = vec4(L, dot(T, vec3(0.3333)));
+}`
+
+// Tone-maps the galaxy and, close to home, cross-fades to the real Gaia sky.
+export const COMPOSITE_FS = COMMON + `
+varying vec2 vUv;
+uniform sampler2D uGal; uniform sampler2D uGaia; uniform mat3 uRot; uniform vec2 uTan; uniform vec2 uShift;
+uniform float uNear; uniform float uGlow; uniform vec2 uTexel; uniform float uHas;
+void main() {
+  vec3 g = vec3(0.0);
+  if (uHas > 0.5) {
+    // small tent filter hides the ray-march dither
+    g = texture2D(uGal, vUv).rgb * 0.25;
+    g += (texture2D(uGal, vUv + vec2(uTexel.x, 0.0)).rgb + texture2D(uGal, vUv - vec2(uTexel.x, 0.0)).rgb
+        + texture2D(uGal, vUv + vec2(0.0, uTexel.y)).rgb + texture2D(uGal, vUv - vec2(0.0, uTexel.y)).rgb) * 0.125;
+    g += (texture2D(uGal, vUv + uTexel).rgb + texture2D(uGal, vUv - uTexel).rgb
+        + texture2D(uGal, vUv + vec2(uTexel.x, -uTexel.y)).rgb + texture2D(uGal, vUv + vec2(-uTexel.x, uTexel.y)).rgb) * 0.0625;
+  }
+  g *= uGlow * 1.7;
+  float gl = dot(g, vec3(0.3, 0.59, 0.11));
+  g *= 1.0 / (1.0 + gl * 0.95);              // compress brightness, keep colour
+  g = mix(vec3(dot(g, vec3(0.3, 0.59, 0.11))), g, 1.12);
+  g = sqrt(max(g, 0.0));
+  if (uNear > 0.001) {
+    vec3 d = normalize(uRot * vec3((vUv * 2.0 - 1.0) * uTan + uShift, -1.0));
+    float l = atan(-d.z, d.x), b = asin(clamp(d.y, -1.0, 1.0));
+    vec3 s = textureLod(uGaia, vec2(0.5 - l / 6.2831853, 0.5 + b / 3.14159265), 0.0).rgb;
+    s = max(s - vec3(0.085, 0.095, 0.10), 0.0);
+    s = pow(s, vec3(1.42)) * 1.75;
+    g = mix(g, s * sqrt(uGlow), uNear);
+  }
+  g += (ign(gl_FragCoord.xy) - 0.5) / 255.0;
+  gl_FragColor = vec4(max(g, vec3(0.008, 0.010, 0.020)), 1.0);
+}`
+
+const POINT_FS = `
+precision highp float;
+varying vec3 vColor; varying float vA; varying float vS;
+void main() {
+  float d = length(gl_PointCoord * 2.0 - 1.0);
+  if (d > 1.0) discard;
+  float a = vS < 3.0 ? 1.0 - d * d : exp(-d * d * 9.0) + 0.16 * exp(-d * 3.2) * (1.0 - d);
+  gl_FragColor = vec4(vColor * a * vA, 1.0);
+}`
+export const STAR_FS = POINT_FS
+
+// Star clusters and bright stars sampled from the map
+export const MAPSTAR_VS = `
+attribute vec4 tint;
+uniform float uPxRad; uniform float uDpr; uniform float uGlow;
+varying vec3 vColor; varying float vA; varying float vS;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv; gl_Position.z = 0.0;
+  float D = max(length(mv.xyz), 1e-4);
+  float s = (0.05 + 0.10 * tint.a) * uPxRad / D;
+  float show = clamp(s, 1.1, 3.6);
+  vA = min(1.0, s * s / (show * show) + 0.03) * (0.15 + 0.75 * tint.a) * min(1.0, uGlow);
+  vA *= smoothstep(0.02, 0.35, D);
+  vColor = tint.rgb * tint.rgb;
+  vS = show * uDpr;
+  gl_PointSize = vS;
+}`
+
+// Real stars: brightness follows from absolute magnitude and actual distance
+export const REALSTAR_VS = `
+attribute vec3 color; attribute float absMag;
+uniform float uDpr; uniform float uScale;
+varying vec3 vColor; varying float vA; varying float vS;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv; gl_Position.z = 0.0;
+  float ly = max(length(mv.xyz) * 1000.0, 0.05);
+  float m = absMag + 5.0 * log(ly / 32.616) / 2.302585;
+  float s = clamp(1.3 + (6.2 - m) * 0.95, 1.2, 15.0) * uScale;
+  vA = clamp((7.6 - m) * 0.30, 0.0, 1.0);
+  vColor = color; vS = s * uDpr;
+  gl_PointSize = vA > 0.0 ? vS : 0.0;
+}`
+
+// A box of stars that wraps around the camera, for a sense of motion
+export const DRIFT_VS = `
+attribute vec4 tint;
+uniform vec3 uOffset; uniform float uBox; uniform float uDpr; uniform float uAlpha;
+varying vec3 vColor; varying float vA; varying float vS;
+void main() {
+  vec3 q = fract(position - uOffset) - 0.5;
+  float r = length(q) * 2.0;
+  vec4 mv = modelViewMatrix * vec4(q * uBox, 1.0);
+  gl_Position = projectionMatrix * mv; gl_Position.z = 0.0;
+  float s = clamp(0.22 * tint.a / max(r, 0.02), 1.0, 4.5);
+  vA = uAlpha * (1.0 - smoothstep(0.55, 1.0, r)) * clamp(tint.a * 0.35 / max(r, 0.05), 0.08, 1.0);
+  vColor = tint.rgb; vS = s * uDpr;
+  gl_PointSize = vS;
+}`
+
+export const FAR_VS = `
+attribute vec4 tint; uniform float uDpr; uniform float uAlpha;
+varying vec3 vColor; varying float vA; varying float vS;
+void main() {
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0); gl_Position.z = 0.0;
+  vS = (0.9 + tint.a * 1.3) * uDpr; vA = uAlpha * (0.15 + 0.5 * tint.a); vColor = tint.rgb;
+  gl_PointSize = vS;
+}`
+
+// Small stand-in for an object that is too far away to need its 3D form
+export const SPRITE_VS = `
+uniform vec2 uCenter; uniform vec2 uHalf;
+varying vec2 vP;
+void main() { vP = position.xy; gl_Position = vec4(uCenter + position.xy * uHalf, 0.0, 1.0); }`
+export const SPRITE_FS = `
+precision highp float;
+varying vec2 vP;
+uniform sampler2D uTex; uniform vec3 uColor; uniform float uAlpha; uniform float uTexOn; uniform vec2 uAspect; uniform float uHot; uniform float uZoom;
+void main() {
+  float r = length(vP);
+  if (r > 1.0) discard;
+  float mask = 1.0 - smoothstep(0.45, 0.98, r);
+  vec3 c = texture2D(uTex, vP * uZoom / uAspect * 0.5 + 0.5).rgb * uTexOn;
+  vec3 glow = uColor * (exp(-r * r * 12.0) * mix(0.9, 0.06, uTexOn) + 0.09 * mask);
+  float ring = smoothstep(0.035, 0.0, abs(r - 0.93)) * uHot;
+  // slightly opaque, so photos stay readable against the bright disc
+  gl_FragColor = vec4(c * mask + glow + uColor * ring * 0.8, mask * 0.72) * uAlpha;
+}`
+
+// ── A photo as a volume ──
+// The photo fixes what the object looks like from Earth (+z side). Depth is
+// inferred: relief from noise, thickness from brightness, and an overall form by
+// object type (shell, tilted disc, ball or cloud).
+export const VOLUME_VS = `
+varying vec3 vL; uniform vec3 uHalf3;
+void main() {
+  vL = position * uHalf3;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  gl_Position.z = 0.0;
+}`
+export const VOLUME_FS = COMMON + `
+varying vec3 vL;
+uniform sampler2D uTex; uniform sampler3D uNoise; uniform vec3 uEye; uniform vec3 uHalf3;
+uniform vec2 uCentre; uniform vec2 uTilt; uniform float uExtent; uniform int uForm; uniform float uAlpha; uniform float uSeed; uniform float uFrame; uniform float uTexSize; uniform float uDist; uniform float uRim; uniform vec2 uAspect;
+float g(float x, float w) { x /= w; return exp(-x * x) / (1.7725 * w); }
+void main() {
+  vec3 d = normalize(vL - uEye);
+  vec3 inv = 1.0 / (abs(d) + 1e-6) * sign(d + 1e-9);
+  vec3 a = (-uHalf3 - uEye) * inv, b = (uHalf3 - uEye) * inv;
+  vec3 mn = min(a, b), mx = max(a, b);
+  float t0 = max(max(mn.x, max(mn.y, mn.z)), 0.0), t1 = min(mx.x, min(mx.y, mx.z));
+  if (t1 <= t0) discard;
+  float dt = (t1 - t0) / float(VSTEPS);
+  float t = t0 + dt * fract(ign(gl_FragCoord.xy) + uFrame * 0.61803);
+  float face = pow(abs(d.z), 6.0);
+  float side = 1.0 - face;
+  vec3 L = vec3(0.0); float T = 1.0;
+  float lod = max(0.0, log2(dt * side * uTexSize * 0.35));
+  for (int i = 0; i < VSTEPS; i++) {
+    vec3 p = uEye + d * t;
+    vec3 q = p + uSeed;
+    vec3 warp = vec3(textureLod(uNoise, q * 0.45, 0.0).r, textureLod(uNoise, q * 0.45 + 0.37, 0.0).r, 0.0) - vec3(0.5, 0.5, 0.0);
+    float fine = textureLod(uNoise, q * 0.8, 0.0).r * 0.62 + textureLod(uNoise, q * 2.3, 0.0).r * 0.38;
+    // project the photo from where the camera arrives, so that view matches it exactly
+    vec2 xy = p.xy * uDist / max(uDist - p.z, 0.2);
+    vec2 flat2 = xy;
+    if (uForm < 2) xy += warp.xy * 0.34 * side;
+    vec2 n2 = xy / uAspect;
+    vec4 s = textureLod(uTex, n2 * 0.5 + 0.5, lod);
+    vec2 e = smoothstep(vec2(1.0), vec2(0.70), abs(n2));
+    float mask = e.x * e.y;
+    float th, prof;
+    vec2 rel = xy - uCentre;
+    float rr = length(rel);
+    if (uForm == 1) {            // expanding shell
+      float R = uRim * 1.04;
+      float zs = sqrt(max(0.0, R * R - rr * rr)) * 0.95;
+      th = 0.06 + 0.05 * s.a;
+      prof = 0.5 * (g(p.z - zs, th) + g(p.z + zs, th));
+      prof = mix(prof, g(p.z, 0.08 + 0.6 * zs), 0.2);
+    } else if (uForm == 2) {     // tilted disc galaxy
+      th = 0.022 + 0.05 * s.a * s.a * s.a * smoothstep(uExtent * 0.6, 0.0, rr);
+      prof = g(p.z - dot(p.xy - uCentre, uTilt), th * sqrt(1.0 + dot(uTilt, uTilt)));
+    } else if (uForm == 3) {     // ball (globular clusters, ellipticals)
+      th = 0.07 + 0.62 * rr;
+      prof = g(p.z, th);
+    } else {                     // gas cloud
+      float rl = textureLod(uNoise, vec3(flat2 * 0.33, 0.13) + uSeed, 0.0).r - 0.5;
+      float rl2 = textureLod(uNoise, vec3(flat2 * 0.95, 0.71) + uSeed, 0.0).r - 0.5;
+      float z0 = (rl * 1.7 + rl2 * 0.45) * uHalf3.z * 0.62;
+      th = 0.05 + 0.30 * s.a;
+      prof = g(p.z - z0, th);
+    }
+    float tex = smoothstep(0.30, 0.66, fine) * 1.75;
+    float m = uForm >= 2 ? 1.0 : mix(1.0, tex, 0.30 + 0.62 * side);
+    float endz = smoothstep(1.0, 0.8, abs(p.z) / uHalf3.z);
+    float w = prof * mask * m * endz;
+    vec3 rgb = max(s.rgb - 0.05, 0.0) * 1.053;
+    vec3 em = rgb * rgb * w;
+    float ab = s.a * s.a * w * (uForm == 2 ? 0.9 : 1.5);
+    float st = exp(-ab * dt);
+    L += T * em * dt;
+    T *= st;
+    t += dt;
+  }
+  vec3 c = sqrt(min((1.0 - exp(-L * 1.45)) * 1.28, 1.0));
+  gl_FragColor = vec4(c, 1.0 - T) * uAlpha;
+}`
+export const BLIT_FS = `
+precision highp float;
+varying vec2 vUv; uniform sampler2D uTex; uniform vec2 uTexel;
+void main() {
+  vec4 c = texture2D(uTex, vUv) * 0.5;
+  c += (texture2D(uTex, vUv + uTexel * vec2(0.5, 0.5)) + texture2D(uTex, vUv - uTexel * vec2(0.5, 0.5))
+      + texture2D(uTex, vUv + uTexel * vec2(0.5, -0.5)) + texture2D(uTex, vUv + uTexel * vec2(-0.5, 0.5))) * 0.125;
+  gl_FragColor = c;
+}`
+
+export const OBJSTAR_VS = `
+attribute vec4 tint;
+uniform float uDpr; uniform float uPx; uniform float uAlpha;
+varying vec3 vColor; varying float vA; varying float vS;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv; gl_Position.z = 0.0;
+  float s = clamp((0.6 + 5.5 * tint.a) * uPx / 260.0, 1.0, 14.0);
+  vA = uAlpha * clamp(0.25 + tint.a * 1.1, 0.0, 1.0); vColor = tint.rgb; vS = s * uDpr;
+  gl_PointSize = vS;
+}`
+
+export const LINE_VS = `
+attribute vec4 tint; varying vec4 vT;
+void main() { vT = tint; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = 0.0; }`
+export const LINE_FS = `precision highp float; varying vec4 vT; void main() { gl_FragColor = vec4(vT.rgb * vT.a, 1.0); }`
