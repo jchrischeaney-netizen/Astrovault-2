@@ -1,10 +1,9 @@
 // Fly-through of the Milky Way with the user's own photos as 3D objects.
 //
-// Units are thousands of light-years (kly) in the galactocentric frame used by
-// the rest of the Sky Map: +x Sun → galactic centre, +y north galactic pole.
-// The camera always sits at the origin of the render scene and the world is moved
-// around it in double precision, so a 1 ly nebula and a galaxy 50 Mly away can
-// share one scene.
+// Units are thousands of light-years (kly) with the Sun at the origin: +x towards
+// the galactic centre, +y north galactic pole. The camera always sits at the origin
+// of the render scene and the world is moved around it in double precision, so a
+// 20 km moon and a galaxy 50 Mly away can share one scene.
 import * as THREE from 'three'
 import { eqUnit, eqToGal, galToScene } from '../targets.js'
 import { R0 } from '../galaxyModel.js'
@@ -13,18 +12,22 @@ import { PhotoLoader } from './photoLoader.js'
 import { syntheticLayers } from './photoVolume.js'
 import * as S from './shaders.js'
 import { modelFor } from './models.js'
+import { SolarSystem, POLE } from './solar.js'
+import { AU, KM } from './bodies.js'
 import { buildModel } from './modelBuilder.js'
 import mwColorUrl from '../../../assets/galaxy/mw-color.webp'
 import mwDataUrl from '../../../assets/galaxy/mw-data.webp'
 import gaiaUrl from '../../../assets/galaxy/gaia-sky.webp'
 import mwStarsUrl from '../../../assets/galaxy/mw-stars.bin?url'
+import fieldUrl from '../../../assets/galaxy/galaxies.bin?url'
+import atlasUrl from '../../../assets/galaxy/galaxy-atlas.webp'
 import stars3dUrl from '../../../assets/galaxy/stars3d.bin?url'
 
-const SUN = [-R0, 0, 0]
+const SUN = [0, 0, 0], CENTRE = [R0, 0, 0]
 const FOV = 52
 const HALF_TAN = Math.tan(FOV / 2 * Math.PI / 180)
 const PITCH_MAX = 1.54
-const D_MIN = 2e-7, D_MAX = 3e6
+const D_MIN = 1e-15, D_MAX = 3e6
 const MAX_VOLUMES = 3
 export const HOME_LIMIT_LY = 250000 // farther than this is outside the Milky Way
 
@@ -39,13 +42,22 @@ const rng = seed => () => { seed = (seed * 16807) % 2147483647; return seed / 21
 const hash = str => { let h = 7; for (const c of str) h = (h * 31 + c.charCodeAt(0)) % 2147483647; return h || 1 }
 
 // Region labels, measured off the annotated version of NASA's map (px of 1100)
-const px = (x, y) => [-(x - 548.5) * S.MAP_WIDTH / 1100, 0, -(y - 549) * S.MAP_WIDTH / 1100]
+const px = (x, y) => [R0 - (x - 548.5) * S.MAP_WIDTH / 1100, 0, -(y - 549) * S.MAP_WIDTH / 1100]
 const REGIONS = [
   { text: 'Scutum–Centaurus Arm', p: px(330, 372) }, { text: 'Norma Arm', p: px(515, 414) },
   { text: 'Sagittarius Arm', p: px(480, 690) }, { text: 'Perseus Arm', p: px(800, 655) },
   { text: 'Outer Arm', p: px(790, 765) }, { text: 'Orion Spur', p: px(784, 590) },
-  { text: 'Galactic centre', p: [0, 0, 0] },
+  { text: 'Galactic centre', p: CENTRE },
 ]
+
+// Clusters of galaxies and other landmarks: RA, dec, distance in kly
+const at = (ra, dec, D) => galToScene(eqToGal(eqUnit(ra, dec))).map(v => v * D)
+const COSMOS = [
+  { text: 'Milky Way', p: CENTRE, from: 330 },
+  { text: 'Virgo Cluster', p: at(187.7, 12.4, 54000) }, { text: 'Fornax Cluster', p: at(54.6, -35.45, 63000) },
+  { text: 'Centaurus Cluster', p: at(192.2, -41.3, 147000) }, { text: 'Perseus Cluster', p: at(49.95, 41.51, 238000) },
+  { text: 'Coma Cluster', p: at(194.95, 27.98, 322000) },
+].map(g => ({ from: 9000, cosmic: true, ...g }))
 
 function starColor(bv) {
   const t = 4600 * (1 / (0.92 * clamp(bv, -0.4, 2) + 1.7) + 1 / (0.92 * clamp(bv, -0.4, 2) + 0.62)) / 100
@@ -86,25 +98,30 @@ function noiseTexture(N = 48) {
 // enough to keep both ends in context, then dives in.
 function zoomPath(u1, w0, w1, rho = 1.25) {
   const r2 = rho * rho
-  if (u1 < 1e-9 * Math.max(w0, w1) || u1 / Math.min(w0, w1) < 1e-4) {
+  if (u1 / Math.min(w0, w1) < 1e-4) {
     const k = Math.log(w1 / w0)
-    return { S: Math.abs(k) / rho, at: s => ({ u: s, w: w0 * Math.exp(k * s) }), linear: true }
+    return { S: Math.abs(k) / rho, at: s => ({ u: s, v: 1 - s, w: w0 * Math.exp(k * s) }) }
   }
   const b0 = (w1 * w1 - w0 * w0 + r2 * r2 * u1 * u1) / (2 * w0 * r2 * u1)
   const b1 = (w1 * w1 - w0 * w0 - r2 * r2 * u1 * u1) / (2 * w1 * r2 * u1)
   const rr = b => -Math.asinh(b) // = ln(sqrt(b²+1) − b), without cancellation
-  const a0 = rr(b0), SS = (rr(b1) - a0) / rho
+  const a0 = rr(b0), a1 = rr(b1), SS = (a1 - a0) / rho
   return {
     S: SS,
     at: s => {
       const q = rho * s * SS + a0
       return {
-        u: clamp(w0 / r2 * (Math.cosh(a0) * Math.tanh(q) - Math.sinh(a0)) / u1, 0, 1),
+        // fraction covered and fraction left, each without cancellation
+        u: clamp(w0 / r2 * Math.sinh(q - a0) / Math.cosh(q) / u1, 0, 1),
+        v: clamp(w1 / r2 * Math.sinh(a1 - q) / Math.cosh(q) / u1, 0, 1),
         w: w0 * Math.cosh(a0) / Math.cosh(q),
       }
     },
   }
 }
+
+// the stops on the tour of the planets; moons you have photographed are added
+const SOLAR_TOUR = ['Sun', 'Mercury', 'Venus', 'Earth', 'Moon', 'Mars', 'Jupiter', 'Io', 'Europa', 'Saturn', 'Titan', 'Enceladus', 'Uranus', 'Miranda', 'Neptune', 'Triton', 'Pluto']
 
 export class FlyEngine {
   constructor(container, { onSelect, onTour, onFlying, onStatus } = {}) {
@@ -129,7 +146,7 @@ export class FlyEngine {
     this.reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     this.idle = 0
     this.sway = !this.reduced
-    this.cam = { F: [0, 0, 0], yaw: Math.PI * 1.2, pitch: 0.75, d: 118 }
+    this.cam = { F: [R0, 0, 0], yaw: Math.PI * 1.2, pitch: 0.75, d: 118 }
     this.P = [0, 0, 0]
 
     const r = this.renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' })
@@ -147,7 +164,10 @@ export class FlyEngine {
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 1e-8, 1e7)
     this.rot = new THREE.Matrix3()
     this.loader = new PhotoLoader()
+    this.halfTan = HALF_TAN
+    this.tilt = new THREE.Quaternion()
     this.build()
+    this.solar = new SolarSystem(this)
     this.bind()
     this.ro = new ResizeObserver(() => this.resize())
     this.ro.observe(container)
@@ -211,7 +231,7 @@ export class FlyEngine {
     this.boxGeo = new THREE.BoxGeometry(2, 2, 2)
 
     // faint far-away galaxies all around
-    const r = rng(5), nf = 1400
+    const r = rng(5), nf = 900
     const fp = new Float32Array(nf * 3), ft = new Float32Array(nf * 4)
     for (let i = 0; i < nf; i++) {
       const y = r() * 2 - 1, a = r() * 6.2832, c = Math.sqrt(1 - y * y), w = r()
@@ -236,6 +256,7 @@ export class FlyEngine {
       return { m, box, pts }
     })
     this.loadStars()
+    this.loadField()
 
     // connection lines
     this.lineGeo = new THREE.BufferGeometry()
@@ -246,7 +267,7 @@ export class FlyEngine {
     this.lines.renderOrder = 5
     this.scene.add(this.lines)
 
-    this.regionLabels = REGIONS.map(g => ({ ...g, el: this.label('region', g.text) }))
+    this.regionLabels = [...REGIONS, ...COSMOS].map(g => ({ ...g, el: this.label('region', g.text) }))
     this.sunLabel = this.label('home', '')
     this.sunLabel.innerHTML = '<b>Sun</b><span>you are here</span>'
     this.linkLabels = [0, 1, 2, 3].map(() => this.label('ring', ''))
@@ -258,6 +279,45 @@ export class FlyEngine {
     const p = new THREE.Points(g, material)
     p.frustumCulled = false
     return p
+  }
+
+  // ten thousand real galaxies from the NGC and IC catalogues
+  async loadField() {
+    try {
+      const b = await fetch(fieldUrl).then(q => { if (!q.ok) throw new Error('field'); return q.arrayBuffer() })
+      if (this.dead) return
+      const v = new DataView(b), W = 26, n = Math.floor(b.byteLength / W)
+      const place = new Float32Array(n * 4), A = new Int8Array(n * 3), B = new Int8Array(n * 3), look = new Float32Array(n * 2)
+      for (let i = 0; i < n; i++) {
+        const o = i * W
+        for (let k = 0; k < 4; k++) place[i * 4 + k] = v.getFloat32(o + k * 4, true)
+        for (let k = 0; k < 3; k++) { A[i * 3 + k] = v.getInt8(o + 16 + k); B[i * 3 + k] = v.getInt8(o + 19 + k) }
+        look.set([v.getUint8(o + 22), v.getUint8(o + 23) / 255], i * 2)
+      }
+      const g = new THREE.InstancedBufferGeometry()
+      g.index = this.quad.index; g.setAttribute('position', this.quad.attributes.position)
+      const add = (k, arr, m, norm) => g.setAttribute(k, new THREE.InstancedBufferAttribute(arr, m, !!norm))
+      add('place', place, 4); add('axisA', A, 3, true); add('axisB', B, 3, true); add('look', look, 2)
+      g.instanceCount = n
+      this.fieldRadii = Float32Array.from({ length: n }, (_, i) => place[i * 4 + 3])
+      this.fieldMat = this.over(S.FIELD_VS, S.FIELD_FS, { uAtlas: { value: this.loadTexture(atlasUrl, true) }, uCam: { value: new THREE.Vector3() }, uPxRad: { value: 900 }, uAlpha: { value: 0 }, uMin: { value: 1.9 } }, { side: THREE.DoubleSide })
+      this.field = new THREE.Mesh(g, this.fieldMat)
+      this.field.frustumCulled = false
+      this.field.renderOrder = 0.5
+      this.scene.add(this.field)
+      this.maskField()
+    } catch (e) { console.warn('Galaxy catalogue unavailable', e) }
+  }
+  // leave out the ones you have photographed: they are drawn from your photo
+  maskField() {
+    if (!this.field) return
+    const a = this.field.geometry.attributes.place, p = a.array, mine = this.objects.filter(o => o.beyond)
+    for (let i = 0; i < this.fieldRadii.length; i++) {
+      const x = p[i * 4], y = p[i * 4 + 1], z = p[i * 4 + 2], D = Math.hypot(x, y, z)
+      const hit = mine.some(o => (x * o.u[0] + y * o.u[1] + z * o.u[2]) / D > Math.cos(Math.max(0.0012, o.R / o.D * 0.25)))
+      p[i * 4 + 3] = hit ? 0 : this.fieldRadii[i]
+    }
+    a.needsUpdate = true
   }
 
   async loadStars() {
@@ -301,6 +361,7 @@ export class FlyEngine {
 
   // ── The user's objects ──
   setTargets(targets) {
+    this.solar.setTargets(targets)
     const keep = targets.filter(t => !t.solar && t.distanceLy && Number.isFinite(t.ra))
     const sig = keep.map(t => `${t.id}|${t.image}|${t.observations.length}`).join()
     if (sig === this.sig) return
@@ -310,6 +371,7 @@ export class FlyEngine {
     this.byId = new Map(this.objects.map(o => [o.id, o]))
     if (this.selectedId && !this.byId.has(this.selectedId)) this.select(null)
     for (const o of [...this.objects].sort((a, b) => a.t.distanceLy - b.t.distanceLy)) this.loadSmall(o)
+    this.maskField()
   }
 
   makeObject(t) {
@@ -318,7 +380,7 @@ export class FlyEngine {
     const g = t.group.key
     const known = SIZES[t.name]
     const size = known || (g === 'galaxy' ? [6, 4] : g === 'planetary' ? [1, 1] : [15, 12])
-    const pos = [SUN[0] + u[0] * D, SUN[1] + u[1] * D, SUN[2] + u[2] * D]
+    const pos = u.map(q => q * D)
     // local frame: +z towards Earth, so from home the photo looks as taken
     const ez = new THREE.Vector3(-u[0], -u[1], -u[2])
     const ex = new THREE.Vector3(0, 1, 0).cross(ez)
@@ -545,7 +607,48 @@ export class FlyEngine {
     const obj = new THREE.Mesh(this.boxGeo, mat)
     obj.frustumCulled = false; obj.matrixAutoUpdate = false
     this.volScene.add(obj)
-    return { kind: 'disc', tex, half, at, basis: new THREE.Matrix4().makeBasis(major, normal, minor), parts: [{ scene: this.volScene, obj, mat }] }
+    const stars = this.discStars(o, m, tex, f)
+    if (stars) this.frontScene.add(stars.obj)
+    return { kind: 'disc', tex, half, at, basis: new THREE.Matrix4().makeBasis(major, normal, minor), parts: [{ scene: this.volScene, obj, mat }, ...(stars ? [stars] : [])] }
+  }
+
+  // Resolved stars: scattered where the face-on map is bright, in its colours, through
+  // the disc's thickness, plus a bulge and a halo of globular clusters
+  discStars(o, m, tex, f) {
+    const h = tex.image.height, c = document.createElement('canvas')
+    const q = c.width = c.height = Math.min(h, 640), g = c.getContext('2d', { willReadFrequently: true })
+    let d
+    try { g.drawImage(tex.image, 0, 0, h, h, 0, 0, q, q); d = g.getImageData(0, 0, q, q).data } catch { return null }
+    const light = Math.min(this.w, this.h) < 600, N = light ? 26000 : 60000, r = rng(o.seed + 9)
+    const cdf = new Float64Array(q * q)
+    let sum = 0
+    for (let i = 0; i < q * q; i++) { const l = (d[i * 4] + d[i * 4 + 1] * 1.4 + d[i * 4 + 2] * 1.6) / 1020; sum += l < 0.05 ? 0 : l ** 1.7; cdf[i] = sum }
+    if (!sum) return null
+    const nb = Math.round(N * (m.edge && o.model.id === 'M104' ? 0.22 : 0.07)), nh = 260, n = N + nb + nh
+    const p = new Float32Array(n * 3), t = new Float32Array(n * 4), bc = m.image.bulge || [1, 0.86, 0.66]
+    for (let i = 0; i < N; i++) {
+      const x = r() * sum
+      let a = 0, b = q * q - 1
+      while (a < b) { const k = (a + b) >> 1; if (cdf[k] < x) a = k + 1; else b = k }
+      const X = ((a % q + r()) / q * 2 - 1) * f, Z = (1 - (Math.floor(a / q) + r()) / q * 2) * f
+      const C = [d[a * 4] / 255, d[a * 4 + 1] / 255, d[a * 4 + 2] / 255], mx = Math.max(...C, 0.05)
+      const y = -Math.log(1 - r() * 0.98) * 0.013 * (r() < 0.5 ? -1 : 1)
+      p.set([X, y, Z], i * 3)
+      const w = r() < 0.12 ? 0.75 : 0.25 // some stars stand out in white-blue
+      t.set([lerp(C[0] / mx, w > 0.5 ? 0.75 : 1, w), lerp(C[1] / mx, 0.88, w), lerp(C[2] / mx, 1, w), r() ** 7 * 0.95 + 0.05], i * 4)
+    }
+    const [len, flat] = m.bulge
+    for (let i = N; i < n; i++) {
+      const halo = i >= N + nb
+      const R = halo ? 0.08 + 0.75 * r() ** 1.8 : -len * Math.log(r() * r() + 1e-6) * 0.75
+      const y = r() * 2 - 1, a = r() * 6.2832, k = Math.sqrt(1 - y * y)
+      p.set([R * k * Math.cos(a), R * y * (halo ? 1 : flat), R * k * Math.sin(a)], i * 3)
+      t.set([bc[0], bc[1] * 0.97, bc[2] * 0.95, halo ? 0.35 + 0.3 * r() : 0.05 + 0.4 * r() ** 4], i * 4)
+    }
+    const mat = this.add(S.GALSTAR_VS, S.STAR_FS, { uDpr: { value: this.dpr }, uPxRad: { value: 900 }, uAlpha: { value: 0 }, uEye: { value: new THREE.Vector3() } })
+    const obj = this.points({ position: [p, 3], tint: [t, 4] }, mat)
+    obj.matrixAutoUpdate = false
+    return { scene: this.frontScene, obj, mat }
   }
 
   freeModel(o) {
@@ -557,7 +660,8 @@ export class FlyEngine {
 
   setModels(on) {
     this.useModels = on
-    const o = this.selectedId && this.byId.get(this.selectedId)
+    const o = this.selectedId && this.find(this.selectedId)
+    if (o?.solar) { if (o.photoSpan > 2 && !this.freeFlight) this.flyTo({ ...this.viewOf(o), yaw: this.cam.yaw, pitch: this.cam.pitch }, { min: 0.8, max: 2 }); return }
     if (o) { this.loadModel(o); if (!this.freeFlight && !this.flight && o.true > this.h * 0.15) this.flyTo({ ...this.viewOf(o), yaw: this.cam.yaw, pitch: this.cam.pitch }, { min: 0.8, max: 2 }) }
   }
 
@@ -595,6 +699,8 @@ export class FlyEngine {
         const e = B.elements, dot = c => -(off.x * e[c] + off.y * e[c + 1] + off.z * e[c + 2]) / k
         u.uEye.value.set(dot(0), dot(4), dot(8)); u.uAlpha.value = a; u.uFrame.value = this.frame % 64; u.uPix.value = 2 * HALF_TAN / this.volRT.height
         o.det.parts[0].obj.renderOrder = -o.cd
+        const st = o.det.parts[1]
+        if (st) { const q = st.mat.uniforms; st.obj.matrix.copy(B).scale(new THREE.Vector3(k, k, k)).setPosition(off); q.uEye.value.copy(u.uEye.value); q.uPxRad.value = pxRad; q.uAlpha.value = a * 0.8 }
         this.discOn = true
         continue
       }
@@ -634,15 +740,54 @@ export class FlyEngine {
     return el
   }
 
+  // ── Orientation ──
+  // Out in the galaxy "up" is the galactic pole. Near home it turns to the pole of the
+  // planets' orbits, so the Solar System lies flat. L is the distance from the Sun.
+  tiltAt(L) {
+    const q = this._q || (this._q = new THREE.Quaternion()), k = 1 - smooth(-5.4, -3.2, Math.log10(Math.max(L, 1e-12)))
+    if (!this.ecl) this.ecl = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), POLE)
+    return q.identity().slerp(this.ecl, k)
+  }
+  setTilt() { this.tilt.copy(this.tiltAt(this.freeFlight ? Math.hypot(...this.P) : Math.max(Math.hypot(...this.cam.F), this.cam.d))) }
+  turn(v) { const t = (this._t || (this._t = new THREE.Vector3())).set(...v).applyQuaternion(this.tilt); return [t.x, t.y, t.z] }
+  axes() {
+    const { yaw, pitch } = this.cam
+    return {
+      back: this.turn(backVec(yaw, pitch)), right: this.turn([Math.cos(yaw), 0, -Math.sin(yaw)]),
+      up: this.turn([-Math.sin(yaw) * Math.sin(pitch), Math.cos(pitch), -Math.cos(yaw) * Math.sin(pitch)]),
+    }
+  }
+  find(id) { return this.byId.get(id) || this.solar.byId.get(id) || null }
+
   // ── Views and flights ──
   viewOf(o, turn = 0) {
+    if (o.solar) { const v = this.solar.viewOf(o); v.yaw += turn; return v }
     const l = o.full || o.layers
     const fit = Math.min(1, this.camera.aspect) * HALF_TAN
     const reach = this.useModels && o.model ? o.mr : o.R * (l ? clamp(0.8 / l.extent, 0.9, 1.5) : 1.2)
     return { F: [...o.pos], yaw: o.yaw + turn, pitch: clamp(o.pitch, -PITCH_MAX, PITCH_MAX), d: Math.max(reach / fit * 1.12, D_MIN * 10) }
   }
   overview() {
-    return { F: [this.camera.aspect < 0.8 ? -15 : -6, 0, 0], yaw: Math.PI * 1.2, pitch: 0.82, d: 88 / Math.min(1, this.camera.aspect) ** 0.8 }
+    return { F: [R0 - (this.camera.aspect < 0.8 ? 15 : 6), 0, 0], yaw: Math.PI * 1.2, pitch: 0.82, d: 88 / Math.min(1, this.camera.aspect) ** 0.8 }
+  }
+  // A view that takes in every galaxy you've photographed, from the side that spreads them out best
+  galaxiesView() {
+    const far = this.objects.filter(o => o.beyond)
+    if (!far.length) return { F: [...at(187.7, 12.4, 20000)], yaw: 0.6, pitch: 0.35, d: 90000 }
+    const pts = [CENTRE, ...far.map(o => o.pos)], lo = [0, 1, 2].map(k => Math.min(...pts.map(p => p[k]))), hi = [0, 1, 2].map(k => Math.max(...pts.map(p => p[k])))
+    const F = lo.map((v, k) => (v + hi[k]) / 2), as = this.camera.aspect
+    let best = null
+    for (let i = 0; i < 36; i++) for (const pitch of [0.2, 0.45, -0.25]) {
+      const yaw = i * Math.PI / 18, b = backVec(yaw, pitch)
+      const x = pts.map(p => (p[0] - F[0]) * Math.cos(yaw) - (p[2] - F[2]) * Math.sin(yaw))
+      const y = pts.map(p => -(p[0] - F[0]) * Math.sin(yaw) * Math.sin(pitch) + (p[1] - F[1]) * Math.cos(pitch) - (p[2] - F[2]) * Math.cos(yaw) * Math.sin(pitch))
+      const z = pts.map(p => (p[0] - F[0]) * b[0] + (p[1] - F[1]) * b[1] + (p[2] - F[2]) * b[2])
+      const d = Math.max(...pts.map((_, k) => z[k] + Math.max(Math.abs(x[k]) / as, Math.abs(y[k])) / HALF_TAN * 1.22))
+      let s = 0
+      for (let a = 0; a < pts.length; a++) { let m = Infinity; for (let c = 0; c < pts.length; c++) if (a !== c) m = Math.min(m, Math.hypot(x[a] - x[c], y[a] - y[c]) / d); s += Math.min(m, 0.12) }
+      if (!best || s > best.s) best = { s, F, yaw, pitch, d }
+    }
+    return best
   }
   homeView() {
     return { F: [...SUN], yaw: -Math.PI / 2 - 0.25, pitch: 0.42, d: 9 }
@@ -654,9 +799,10 @@ export class FlyEngine {
     const u1 = dist3(c.F, view.F)
     const path = zoomPath(u1, c.d, view.d)
     this.flight = {
-      from: { ...c, F: [...c.F] }, to: view, path, done, t: 0,
+      from: { ...c, F: [...c.F] }, to: view, path, fromBody: this.anchor, done, t: 0,
       dyaw: angDiff(c.yaw, view.yaw), dur: this.reduced ? 0.6 : clamp(1.1 + path.S * 0.62, min, max),
     }
+    this.anchor = view.body || null
     this.cb.onFlying?.(true)
   }
   cancelFlight() {
@@ -666,15 +812,20 @@ export class FlyEngine {
   }
 
   select(id, { fly = true } = {}) {
-    const o = id ? this.byId.get(id) : null
+    const o = id ? this.find(id) : null
     this.selectedId = o ? o.id : null
     this.cb.onSelect?.(this.selectedId)
     if (!o) return
-    this.loadFull(o)
+    if (!o.solar) this.loadFull(o)
     if (fly) { this.idle = 0; this.flyTo(this.viewOf(o, 0)) }
   }
-  goOverview() { this.stopTour(); this.selectedId = null; this.cb.onSelect?.(null); this.flyTo(this.overview()) }
-  goHome() { this.stopTour(); this.selectedId = null; this.cb.onSelect?.(null); this.flyTo(this.homeView()) }
+  goOverview() { this.goRegion('milkyway') }
+  goRegion(k) { this.stopTour(); this.selectedId = null; this.cb.onSelect?.(null); this.flyTo(this.regionView(k)) }
+  regionView(k) { return k === 'solar' ? this.solar.overview() : k === 'galaxies' ? this.galaxiesView() : this.overview() }
+  region() {
+    if (Math.hypot(...this.P) < 3e-4) return 'solar'
+    return dist3(this.P, CENTRE) > 700 ? 'galaxies' : 'milkyway'
+  }
 
   nearestTo(o, n = 3) {
     return this.objects.filter(b => b !== o && b.beyond === o.beyond)
@@ -683,7 +834,7 @@ export class FlyEngine {
   }
 
   // Shortest-hop route starting at the Sun, Milky Way first, then beyond
-  route() {
+  route(region = this.region()) {
     const go = (list, from) => {
       const left = [...list], out = []
       let at = from
@@ -695,21 +846,27 @@ export class FlyEngine {
       }
       return out
     }
-    const near = go(this.objects.filter(o => !o.beyond), SUN)
-    const far = go(this.objects.filter(o => o.beyond), SUN)
-    const steps = [{ kind: 'overview' }, { kind: 'home' }, ...near.map(o => ({ kind: 'object', id: o.id }))]
-    if (far.length) steps.push({ kind: 'leaving', count: far.length }, ...far.map(o => ({ kind: 'object', id: o.id })))
-    steps.push({ kind: 'end' })
+    let steps
+    if (region === 'solar') {
+      const mine = this.solar.list.filter(o => o.photoKey && !SOLAR_TOUR.includes(o.id)).map(o => o.id)
+      steps = [{ kind: 'solar' }, ...SOLAR_TOUR.flatMap(id => [id, ...mine.filter(m => this.solar.byId.get(m).parent?.id === id)]).map(id => ({ kind: 'body', id }))]
+    } else if (region === 'galaxies') {
+      const far = go(this.objects.filter(o => o.beyond), SUN)
+      steps = [{ kind: 'galaxies', count: far.length }, ...far.map(o => ({ kind: 'object', id: o.id }))]
+    } else steps = [{ kind: 'overview' }, { kind: 'home' }, ...go(this.objects.filter(o => !o.beyond), SUN).map(o => ({ kind: 'object', id: o.id }))]
+    steps.push({ kind: 'end', region })
     steps.forEach((s, i) => {
       const p = steps[i - 1]
       if (s.kind === 'object' && p?.kind === 'object') s.hop = dist3(this.byId.get(s.id).pos, this.byId.get(p.id).pos) * 1000
     })
     return steps
   }
-  startTour(fromId) {
-    const steps = this.route()
+  startTour(fromId, region) {
+    const o = fromId && this.find(fromId)
+    const where = region || (o ? (o.solar ? 'solar' : o.beyond ? 'galaxies' : 'milkyway') : this.region())
+    const steps = this.route(where)
     const at = fromId ? Math.max(0, steps.findIndex(s => s.id === fromId)) : 0
-    this.tour = { steps, i: at, playing: true, dwell: 0 }
+    this.tour = { steps, i: at, playing: true, dwell: 0, region: where }
     this.tourGo(at)
   }
   tourGo(i) {
@@ -719,7 +876,10 @@ export class FlyEngine {
     T.dwell = 0; T.arrived = false
     const s = T.steps[T.i]
     const done = () => { if (this.tour === T) { T.arrived = true; T.dwell = 0 } }
-    if (s.kind === 'object') {
+    if (s.kind === 'body') {
+      this.selectedId = s.id
+      this.flyTo(this.viewOf(this.solar.byId.get(s.id)), { min: 3.5, max: 9, done })
+    } else if (s.kind === 'object') {
       const o = this.byId.get(s.id)
       this.selectedId = o.id
       this.loadFull(o)
@@ -728,8 +888,7 @@ export class FlyEngine {
       this.flyTo(this.viewOf(o, 0), { min: 3, max: 9, done })
     } else {
       this.selectedId = null
-      const v = s.kind === 'home' ? this.homeView() : this.overview()
-      if (s.kind === 'leaving') { v.d *= 2.2; v.pitch = 0.5 }
+      const v = s.kind === 'home' ? this.homeView() : this.regionView(T.region)
       this.flyTo(v, { min: 2.5, max: 9, done })
     }
     this.cb.onSelect?.(this.selectedId)
@@ -737,7 +896,7 @@ export class FlyEngine {
   }
   emitTour() {
     const T = this.tour
-    this.cb.onTour?.(T ? { index: T.i, total: T.steps.length, step: T.steps[T.i], playing: T.playing } : null)
+    this.cb.onTour?.(T ? { index: T.i, total: T.steps.length, step: T.steps[T.i], playing: T.playing, region: T.region } : null)
   }
   tourToggle() { if (this.tour) { this.tour.playing = !this.tour.playing; this.emitTour() } }
   stopTour() { if (this.tour) { this.tour = null; this.emitTour() } }
@@ -753,9 +912,9 @@ export class FlyEngine {
     this.keys.clear()
     this.stick = { x: 0, y: 0, lift: 0 }
     // orbit around whatever is ahead
-    const b = backVec(this.cam.yaw, this.cam.pitch)
+    const b = this.axes().back
     let best = null, bd = 0
-    for (const o of this.objects) {
+    for (const o of [...this.objects, ...(this.solar.active ? this.solar.list : [])]) {
       const v = o.pos.map((p, i) => p - this.P[i]), L = Math.hypot(...v)
       const cos = -(v[0] * b[0] + v[1] * b[1] + v[2] * b[2]) / (L || 1)
       if (cos > 0.96 && (!best || L < bd)) { best = o; bd = L }
@@ -763,11 +922,12 @@ export class FlyEngine {
     const d = clamp(bd || this.nearestDistance() * 1.2, D_MIN, D_MAX)
     this.cam.F = this.P.map((p, i) => p - b[i] * d)
     this.cam.d = d
+    this.anchor = best?.solar ? best.id : null
     this.cb.onFree?.(false)
   }
   nearestDistance() {
-    let m = Math.max(Math.hypot(...this.P) - 5, 2)
-    m = Math.min(m, Math.max(dist3(this.P, SUN), 0.002))
+    let m = Math.max(dist3(this.P, CENTRE) - 5, 2)
+    m = Math.min(m, Math.max(this.solar.nearest(this.P).gap, 2 * KM))
     for (const o of this.objects) m = Math.min(m, Math.max(dist3(this.P, o.pos), o.R * 0.7))
     return m
   }
@@ -789,17 +949,25 @@ export class FlyEngine {
     c.yaw += turn * dt * 0.9
     const boost = k.has('shift') ? 3 : 1
     const speed = 0.75 * this.nearestDistance() * this.throttle * boost
-    const b = backVec(c.yaw, c.pitch)
-    const right = [Math.cos(c.yaw), 0, -Math.sin(c.yaw)]
-    const up = [-Math.sin(c.yaw) * Math.sin(c.pitch), Math.cos(c.pitch), -Math.cos(c.yaw) * Math.sin(c.pitch)]
+    const { back: b, right, up } = this.axes()
     const f = 1 - Math.exp(-dt * 3.5)
     for (let i = 0; i < 3; i++) {
       const want = (right[i] * x + up[i] * y + b[i] * z) * speed
       this.vel[i] += (want - this.vel[i]) * f
       P[i] = clamp(P[i] + this.vel[i] * dt, -D_MAX, D_MAX)
     }
+    this.keepOut()
     c.F = P.map((p, i) => p - b[i] * c.d)
     this.speedNow = Math.hypot(...this.vel)
+  }
+
+  // never end up inside a planet
+  keepOut() {
+    if (!this.solar.active) return
+    const { o, gap } = this.solar.nearest(this.P), min = o.R * 0.04
+    if (gap >= min) return
+    const v = this.P.map((p, i) => p - o.pos[i]), L = Math.hypot(...v) || 1
+    for (let i = 0; i < 3; i++) this.P[i] = o.pos[i] + v[i] / L * (o.R + min)
   }
 
   // ── Input ──
@@ -863,18 +1031,18 @@ export class FlyEngine {
   }
   pan(dx, dy) {
     const c = this.cam, s = 2 * HALF_TAN * c.d / this.h
-    const right = [Math.cos(c.yaw), 0, -Math.sin(c.yaw)]
-    const up = [-Math.sin(c.yaw) * Math.sin(c.pitch), Math.cos(c.pitch), -Math.cos(c.yaw) * Math.sin(c.pitch)]
+    const { right, up } = this.axes()
     for (let i = 0; i < 3; i++) c.F[i] += (-right[i] * dx + up[i] * dy) * s
   }
   zoom(f, at) {
     const c = this.cam
     if (this.freeFlight) { // step forward or back
-      const b = backVec(c.yaw, c.pitch), s = (f - 1) * this.nearestDistance() * 1.5
+      const b = this.axes().back, s = (f - 1) * this.nearestDistance() * 1.5
       for (let i = 0; i < 3; i++) this.P[i] += b[i] * s
       return
     }
-    const d = clamp(c.d * f, D_MIN, D_MAX), k = 1 - d / c.d
+    const w = this.anchor && this.solar.active ? this.solar.byId.get(this.anchor) : null
+    const d = clamp(c.d * f, w ? Math.min(c.d, w.R * 1.12) : D_MIN, D_MAX), k = 1 - d / c.d
     // away from any selected object, zoom towards the pointer
     if (at && !this.selectedId) {
       const box = this.renderer.domElement.getBoundingClientRect()
@@ -888,8 +1056,8 @@ export class FlyEngine {
     const b = this.renderer.domElement.getBoundingClientRect()
     const x = e.clientX - b.left, y = e.clientY - b.top
     let best = null, bs = Infinity
-    for (const o of this.objects) {
-      if (!o.vis) continue
+    for (const o of [...this.objects, ...(this.solar.active ? this.solar.list : [])]) {
+      if (!o.vis || (o.solar ? o.gone || (o.dot < 0.3 && o.true < 3 && !(o.photoA > 0.5 && o.shown > 5)) : this.deep < 0.3)) continue
       const reach = Math.max(o.shown || 0, 16) + 8
       const q = Math.hypot(o.sx - x, o.sy - y)
       if (q < reach) { const s = q / reach + (o.shown > 200 ? 1 : 0); if (s < bs) { bs = s; best = o } }
@@ -957,13 +1125,15 @@ export class FlyEngine {
   step(dt) {
     const c = this.cam
     this.frame++
-    this.idle += dt
+    this.idle += dt; this.dt = dt
+    this.follow(dt)
     const f = this.flight
     if (f) {
       f.t = Math.min(1, f.t + dt / f.dur)
       const e = ease(f.t), s = f.path.at(e)
-      const u = f.t >= 1 ? 1 : s.u
-      for (let i = 0; i < 3; i++) c.F[i] = lerp(f.from.F[i], f.to.F[i], u)
+      const A = f.from.F, B = f.to.F
+      if (f.to.body) { const q = this.solar.byId.get(f.to.body).pos; B[0] = q[0]; B[1] = q[1]; B[2] = q[2] }
+      for (let i = 0; i < 3; i++) c.F[i] = f.t >= 1 ? B[i] : s.u < 0.5 ? A[i] + (B[i] - A[i]) * s.u : B[i] - (B[i] - A[i]) * s.v
       c.d = f.t >= 1 ? f.to.d : s.w
       const a = ease(clamp(f.t * 1.1, 0, 1))
       c.yaw = f.from.yaw + f.dyaw * a
@@ -978,26 +1148,40 @@ export class FlyEngine {
         const w = Math.max(0, this.swayT - 1.6)
         c.yaw += Math.cos(w * 0.36) * 0.36 * 0.85 * dt * smooth(0, 1.5, w)
         c.pitch = clamp(c.pitch + Math.sin(w * 0.36) * 0.05 * dt, -PITCH_MAX, PITCH_MAX)
-      } else if (c.d > 20) c.yaw += dt * 0.012
+      } else if (c.d > 20 || (this.solar.active && c.d > AU)) c.yaw += dt * 0.012
     }
     const T = this.tour
     if (T?.playing && T.arrived && !f) {
       T.dwell += dt
       const s = T.steps[T.i]
-      if (T.dwell > (s.kind === 'object' ? 10 : 6)) {
+      if (T.dwell > (s.id ? 10 : 6)) {
         if (T.i < T.steps.length - 1) this.tourGo(T.i + 1); else this.stopTour()
       }
     }
     if (!this.freeFlight) {
-      const b = backVec(c.yaw, c.pitch)
+      this.setTilt()
+      const b = this.axes().back
       for (let i = 0; i < 3; i++) this.P[i] = c.F[i] + b[i] * c.d
+      this.keepOut()
     }
+  }
+
+  // planets move: travel with the one we are looking at
+  follow(dt) {
+    const S = this.solar, f = this.flight
+    if (this.freeFlight && S.active) { const { o, gap } = S.nearest(this.P); this.anchor = gap < o.R * 60 ? o.id : null }
+    const near = this.anchor && S.byId.get(this.anchor), was = near ? near.pos : null
+    const start = f?.fromBody && S.byId.get(f.fromBody), at0 = start ? start.pos : null
+    if (S.active || near || start) S.step(dt)
+    const shift = (F, a, b) => { for (let i = 0; i < 3; i++) F[i] += b[i] - a[i] }
+    if (f) { if (start) shift(f.from.F, at0, start.pos) } else if (near) shift(this.freeFlight ? this.P : this.cam.F, was, near.pos)
   }
 
   render() {
     const { P, cam, camera, renderer: R } = this
     const pxRad = this.h / 2 / HALF_TAN // css px per radian
-    camera.rotation.set(-cam.pitch, cam.yaw, 0, 'YXZ')
+    this.setTilt()
+    camera.quaternion.setFromEuler(new THREE.Euler(-cam.pitch, cam.yaw, 0, 'YXZ')).premultiply(this.tilt)
     camera.updateMatrixWorld(true)
     this.rot.setFromMatrix4(camera.matrixWorld)
     // with an info card open on a tall screen, frame things in the space above it
@@ -1010,8 +1194,9 @@ export class FlyEngine {
     }
     const rel = p => [p[0] - P[0], p[1] - P[1], p[2] - P[2]]
     const toSun = dist3(P, SUN)
+    this.deep = smooth(-5.3, -3.3, Math.log10(Math.max(toSun, 1e-12))) // your deep-sky markers bow out among the planets
     const near = this.gaiaReady ? 1 - smooth(0.12, 1.1, toSun) : 0
-    const rC = Math.hypot(...P)
+    const G = [P[0] - R0, P[1], P[2]], rC = Math.hypot(...G) // from the galactic centre
     const inDisc = Math.exp(-Math.abs(P[1]) / 1.0) * smooth(62, 38, rC)
 
     // galaxy
@@ -1019,7 +1204,7 @@ export class FlyEngine {
     const doGal = this.galReady && near < 0.999 && galPx > 0.7
     if (doGal) {
       const u = this.galMat.uniforms
-      u.uCam.value.set(...P); u.uPix.value = 2 * HALF_TAN / this.galRT.height; u.uFrame.value = this.frame % 64
+      u.uCam.value.set(...G); u.uPix.value = 2 * HALF_TAN / this.galRT.height; u.uFrame.value = this.frame % 64
       R.setRenderTarget(this.galRT)
       R.render(this.galScene, camera)
     }
@@ -1027,7 +1212,7 @@ export class FlyEngine {
     // from inside, light piles up along the disc: expose for it
     const grazing = 1 - smooth(0.08, 0.6, Math.abs(P[1]) / Math.max(rC, 12))
     // hold the background back while an object fills the view
-    const big = this.objects.reduce((m, o) => (o.vis ? Math.max(m, o.true || 0) : m), 0)
+    const big = this.objects.reduce((m, o) => (o.vis ? Math.max(m, o.true || 0) : m), (this.solar.big || 0) * 0.55)
     const want = 1 - 0.84 * smooth(0.06, 0.24, big / this.h)
     this.dim = this.dim === undefined ? want : this.dim + (want - this.dim) * 0.08
     cu.uGlow.value = this.glow * lerp(1.5, 0.42, grazing) * this.dim
@@ -1037,8 +1222,13 @@ export class FlyEngine {
 
     // points
     this.farMat.uniforms.uAlpha.value = (1 - near) * (1 - 0.6 * inDisc)
+    if (this.field) {
+      const u = this.fieldMat.uniforms, a = (1 - near) * (1 - 0.85 * inDisc) * smooth(30, 260, rC) * (0.3 + 0.7 * this.dim)
+      this.field.visible = a > 0.01
+      u.uCam.value.set(...P); u.uPxRad.value = pxRad; u.uAlpha.value = a
+    }
     if (this.mapStars) {
-      this.mapStars.position.set(-P[0], -P[1], -P[2])
+      this.mapStars.position.set(-G[0], -G[1], -G[2])
       this.mapStars.visible = near < 0.999 && galPx > 3
       this.mapStarMat.uniforms.uPxRad.value = pxRad
       this.mapStarMat.uniforms.uGlow.value = this.glow * (1 - near) * lerp(1.5, 0.55, grazing) * this.dim
@@ -1046,6 +1236,7 @@ export class FlyEngine {
     if (this.realStars) {
       this.realStars.position.set(...rel(SUN))
       this.realStars.visible = toSun < 40
+      this.realStars.geometry.setDrawRange(0, this.realStars.geometry.attributes.absMag.count - (toSun < 2.5e-4 ? 1 : 0)) // the Sun itself is drawn in detail
       this.realMat.uniforms.uScale.value = clamp(this.h / 800, 0.75, 1.15)
     }
     for (const d of this.drift) {
@@ -1077,6 +1268,7 @@ export class FlyEngine {
       R.render(this.blitScene, camera)
       R.render(this.frontScene, camera)
     }
+    this.solar.render(pxRad)
     this.placeLabels()
   }
 
@@ -1159,7 +1351,7 @@ export class FlyEngine {
       if (natural >= base) o.shown = Math.max(o.shown, natural)
       // don't scatter other markers across a close-up
       o.behind = front && o !== front && Math.hypot(o.sx - front.sx, o.sy - front.sy) < front.true * 1.25 + 20
-      const a = (o.behind ? 0.45 : 1) * (1 - (o.volA || 0)) * (o.vis && !o.covered ? 1 : 0)
+      const a = (o.behind ? 0.45 : 1) * (1 - (o.volA || 0)) * (o.vis && !o.covered ? 1 : 0) * this.deep
       o.sprite.visible = a > 0.01
       if (!o.sprite.visible) continue
       u.uCenter.value.set(o.sx / this.w * 2 - 1, 1 - o.sy / this.h * 2)
@@ -1209,11 +1401,20 @@ export class FlyEngine {
     }
     const hide = el => { if (el._on !== 0) { el.style.display = 'none'; el._on = 0 } }
     const size = el => { if (!el._w) { el.style.display = 'block'; el._w = el.offsetWidth; el._h = el.offsetHeight; el._on = 1 } }
+    if (this.solar.active) {
+      const m = Math.min(this.w, this.h)
+      const rank = o => (o.id === this.selectedId ? 9 : 0) + (o.photoKey ? 3 : 0) + (o.parent ? 0 : 2)
+      for (const o of [...this.solar.list].sort((a, b) => rank(b) - rank(a) || a.cd - b.cd)) {
+        const seen = o.parent ? Math.min(1, o.apart / 34) : 1
+        if (!this.showLabels || !o.vis || o.gone || o.over || seen < 0.95 || o.true > m * 0.14 || (o.dot < 0.05 && o.true < 2 && !(o.photoA > 0.5))) { hide(o.el); continue }
+        size(o.el); put(o.el, o.sx - o.el._w / 2, o.sy + Math.max(o.shown, 3) + 4, o.el._w, o.el._h, { opacity: o.parent ? 0.8 : 1 })
+      }
+    } else for (const o of this.solar.list) hide(o.el)
     const order = [...this.objects].sort((a, b) => (b.id === this.selectedId) - (a.id === this.selectedId) || b.shown - a.shown || a.cd - b.cd)
     for (const o of order) {
       const sel = o.id === this.selectedId
       const big = o.true > Math.min(this.w, this.h) * 0.2
-      if ((!this.showLabels && !sel) || !o.vis || big || o.behind || o.covered) { hide(o.el); continue }
+      if ((!this.showLabels && !sel) || !o.vis || big || o.behind || o.covered || this.deep < 0.5) { hide(o.el); continue }
       const txt = o.cd * 1000 < 60 ? '' : `${shortLy(o.t.distanceLy)}`
       if (o._txt !== txt) { o.el.lastChild.textContent = txt; o._txt = txt; o.el._w = 0 }
       size(o.el)
@@ -1221,11 +1422,12 @@ export class FlyEngine {
       put(o.el, o.sx - o.el._w / 2, o.sy + rr + 3, o.el._w, o.el._h, { opacity: sel ? 1 : 0.88 })
     }
     const s = this.project(SUN)
-    if (this.showLabels && s.front && s.D > 0.0005) { size(this.sunLabel); put(this.sunLabel, s.x + 8, s.y - 9, this.sunLabel._w, this.sunLabel._h) } else hide(this.sunLabel)
+    if (this.showLabels && s.front && s.D > 0.0005 && s.D < 330) { size(this.sunLabel); put(this.sunLabel, s.x + 8, s.y - 9, this.sunLabel._w, this.sunLabel._h) } else hide(this.sunLabel)
+    const rGC = dist3(this.P, CENTRE)
     for (const g of this.regionLabels) {
       const q = this.project(g.p)
-      const op = Math.min(smooth(9, 22, q.D), smooth(420, 200, q.D)) * 0.9
-      if (!this.showLabels || !q.front || op < 0.05) { hide(g.el); continue }
+      const op = 0.9 * (g.cosmic ? smooth(g.from, g.from * 2, q.D) * (g.from < 1000 ? 1 : smooth(4000, 9000, rGC)) : Math.min(smooth(9, 22, q.D), smooth(420, 200, q.D)))
+      if (!this.showLabels || !q.front || op < 0.05 || this.solar.active) { hide(g.el); continue }
       size(g.el); put(g.el, q.x - g.el._w / 2, q.y - g.el._h / 2, g.el._w, g.el._h, { opacity: op })
     }
     this.linkLabels.forEach((el, i) => {
@@ -1241,8 +1443,8 @@ export class FlyEngine {
 
   // where am I? (for the on-screen readout)
   status() {
-    const toSun = dist3(this.P, SUN) * 1000
-    return { fromEarth: toSun, speed: this.freeFlight ? (this.speedNow || 0) * 1000 : 0, free: this.freeFlight }
+    const toSun = dist3(this.P, SUN) * 1000, own = this.solar.byId.get(this.selectedId), n = !this.solar.active ? null : own ? { o: own, gap: dist3(this.P, own.pos) - own.R } : this.solar.nearest(this.P)
+    return { fromEarth: toSun, region: this.region(), near: n && n.gap < n.o.R * 400 ? { id: n.o.id, km: n.gap / KM } : null, date: this.solar.date, rate: this.solar.rate, speed: this.freeFlight ? (this.speedNow || 0) * 1000 : 0, free: this.freeFlight }
   }
 
   dispose() {
@@ -1256,6 +1458,7 @@ export class FlyEngine {
     for (const sc of [this.scene, this.galScene, this.compScene, this.blitScene, this.gasBlitScene]) {
       sc.traverse(m => { if (m.geometry) { m.geometry.dispose(); m.material.dispose() } })
     }
+    this.solar.dispose()
     this.boxGeo.dispose(); this.noise.dispose()
     this.textures.forEach(t => t.dispose())
     this.galRT.dispose(); this.volRT.dispose(); this.gasRT.dispose()
@@ -1266,7 +1469,14 @@ export class FlyEngine {
   }
 }
 
+export function shortKm(km) {
+  const au = km / 149597870.7, f = (x, d = 0) => x.toLocaleString('en-US', { maximumFractionDigits: d })
+  if (au >= 0.1) return `${f(au, au < 10 ? 2 : 1)} AU`
+  if (km >= 1e6) return `${f(km / 1e6, 1)} million km`
+  return `${f(Number(km.toPrecision(3)))} km`
+}
 export function shortLy(ly) {
+  if (ly < 0.1) return shortKm(ly * 9.4607e12)
   const f = (x, d = 0) => x.toLocaleString('en-US', { maximumFractionDigits: d })
   if (ly >= 1e9) return `${f(ly / 1e9, 1)} billion ly`
   if (ly >= 1e6) return `${f(ly / 1e6, ly >= 1e8 ? 0 : 1)} million ly`

@@ -49,8 +49,9 @@ const GAS = {
 // Galaxies: inclination (90 = edge-on), position angle of the long axis, and the
 // position angle of the side nearer to us. r = disc radius.
 // bulge: [scale length, flattening, brightness, halo] in disc radii.
+// face: the similar galaxy whose spiral pattern stands in, where ours is hidden edge-on.
 const DISCS = {
-  M31: { r: 95, inc: 77, pa: 38, near: 308, bulge: [0.045, 0.62, 1.5, 0] },
+  M31: { r: 95, inc: 77, pa: 38, near: 308, bulge: [0.045, 0.62, 1.5, 0], basis: 'steep' },
   M33: { r: 33, inc: 56, pa: 23, near: 293, bulge: [0.02, 0.8, 0.4, 0] },
   M81: { r: 12.5, inc: 59, pa: 157, near: 67, bulge: [0.075, 0.66, 1.5, 0.02] },
   M64: { r: 5, inc: 60, pa: 115, near: 25, bulge: [0.075, 0.6, 1.3, 0.02] },
@@ -58,11 +59,11 @@ const DISCS = {
   M106: { r: 9, inc: 68, pa: 150, near: 240, bulge: [0.05, 0.6, 1.2, 0] },
   M100: { r: 3.7, inc: 30, pa: 153, near: 243, bulge: [0.045, 0.7, 1.2, 0] },
   M104: { r: 4.3, inc: 84, pa: 90, near: 180, bulge: [0.13, 0.72, 1.9, 0.12], edge: true, dust: 3.2 },
-  'NGC 3628': { r: 7, inc: 87, pa: 104, near: 14, bulge: [0.07, 0.6, 1.1, 0.02], edge: true, dust: 2.6 },
-  'NGC 5907': { r: 6.2, inc: 86.5, pa: 155, near: 65, bulge: [0.035, 0.6, 0.6, 0], edge: true, dust: 2 },
-  'NGC 891': { r: 6.6, inc: 89, pa: 22, near: 292, bulge: [0.06, 0.62, 1.1, 0.02], edge: true, dust: 2.8 },
+  'NGC 3628': { r: 7, inc: 87, pa: 104, near: 14, bulge: [0.07, 0.6, 1.1, 0.02], edge: true, dust: 2.6, face: 'M106' },
+  'NGC 5907': { r: 6.2, inc: 86.5, pa: 155, near: 65, bulge: [0.035, 0.6, 0.6, 0], edge: true, dust: 2, face: 'M100' },
+  'NGC 891': { r: 6.6, inc: 89, pa: 22, near: 292, bulge: [0.06, 0.62, 1.1, 0.02], edge: true, dust: 2.8, face: 'M100' },
   M86: { r: 5, inc: 50, pa: 130, near: 40, bulge: [0.17, 0.72, 2, 0.05], basis: 'inferred', dust: 0 },
-  'NGC 7331': { r: 5.2, inc: 76, pa: 168, near: 258, bulge: [0.06, 0.6, 1.4, 0.01] },
+  'NGC 7331': { r: 5.2, inc: 76, pa: 168, near: 258, bulge: [0.06, 0.6, 1.4, 0.01], basis: 'steep' },
 }
 
 // core and tidal radius (Harris catalogue values, rounded)
@@ -78,8 +79,11 @@ export function modelFor(name) {
   if (GLOBULARS[id]) return { id, kind: 'globular', basis: 'partial', ...GLOBULARS[id] }
   const image = IMAGES[id], url = image && urlOf(image.file)
   if (!url) return null
-  if (DISCS[id]) return { id, kind: 'disc', basis: DISCS[id].edge ? 'edge' : 'measured', ...DISCS[id], image, url }
+  if (DISCS[id]) {
+    const { edge, face } = DISCS[id]
+    return { id, kind: 'disc', basis: edge ? 'edge' : 'measured', ...DISCS[id], image: face ? { ...image, credit: IMAGES[face].credit } : image, url }
+  }
   if (GAS[id]) return { id, kind: 'gas', ...GAS[id], image, url }
   return null
 }
-export const MODEL_CREDITS = [...new Set(Object.values(IMAGES).map(i => i.credit).filter(Boolean))]
+export const MODEL_CREDITS = [...new Set(Object.entries(IMAGES).filter(([id]) => !DISCS[id]?.face).map(([, i]) => i.credit).filter(Boolean))]

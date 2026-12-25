@@ -424,3 +424,67 @@ void main() {
   vColor = tint.rgb; vS = show * uDpr;
   gl_PointSize = vS;
 }`
+
+// Catalogued galaxies: each is a disc (or ball) with its measured size and tilt,
+// drawn as the ellipse it presents from here, never thinner than a real disc is.
+export const FIELD_VS = `
+attribute vec4 place; attribute vec3 axisA; attribute vec3 axisB; attribute vec2 look;
+uniform vec3 uCam; uniform float uPxRad; uniform float uAlpha; uniform float uMin;
+varying vec2 vQ; varying float vTile; varying float vA; varying vec2 vC; varying float vPx;
+void main() {
+  vec3 c = place.xyz - uCam;
+  float D = max(length(c), 1e-3), R = place.w;
+  vec3 v = c / D;
+  vec3 a = normalize(axisA), n = normalize(cross(a, axisB)), b = cross(n, a);
+  float ball = look.x == 6.0 ? 1.0 : 0.0;
+  vec3 m = cross(n, v); float ml = length(m);
+  m = ml < 1e-3 ? a : m / ml;
+  float thin = mix(max(abs(dot(n, v)), look.x == 7.0 ? 0.24 : 0.13), max(length(axisB), 0.5), ball);
+  if (ball > 0.5) m = normalize(a - v * dot(a, v) + 1e-4);
+  vec3 q = normalize(cross(v, m));
+  float s = R / D * uPxRad;                        // radius in pixels
+  float show = max(s, uMin);
+  float k = R * show / s;
+  vec3 p = c + (m * position.x + q * position.y * mix(thin, 1.0, clamp(uMin * 0.8 / s, 0.0, 1.0))) * k;
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * p, 1.0); gl_Position.z = 0.0;
+  // position on the disc itself, so arms keep their real orientation
+  vec3 e = cross(n, m);
+  float flip = dot(e, q) < 0.0 ? -1.0 : 1.0;
+  vec3 w = m * position.x + e * position.y * flip;
+  vQ = ball > 0.5 ? position.xy : vec2(dot(w, a), dot(w, b));
+  vC = position.xy; vTile = look.x; vPx = s;
+  vA = uAlpha * look.y * min(1.0, 0.42 + 0.58 * s * s / (show * show)) * (1.0 - smoothstep(260.0, 900.0, s));
+  if (R <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}`
+export const FIELD_FS = `
+precision highp float;
+varying vec2 vQ; varying float vTile; varying float vA; varying vec2 vC; varying float vPx;
+uniform sampler2D uAtlas;
+void main() {
+  if (dot(vC, vC) > 1.0) discard;
+  vec2 cell = vec2(mod(vTile, 4.0), floor(vTile / 4.0));
+  vec2 uv = clamp(vQ * 0.5 + 0.5, 0.01, 0.99);
+  float lod = clamp(log2(128.0 / max(vPx, 1.0)), 0.0, 5.0);
+  vec3 c = textureLod(uAtlas, vec2((cell.x + uv.x) * 0.25, 1.0 - (cell.y + uv.y) * 0.5), lod).rgb;
+  if (vPx < 6.0) c = mix(vec3(0.92, 0.84, 0.74) * exp(-dot(vC, vC) * 3.0), c * 1.5, smoothstep(1.5, 6.0, vPx));
+  c *= vA * 1.7;
+  gl_FragColor = vec4(c, max(c.r, max(c.g, c.b)) * 0.4);
+}`
+
+// Stars, star-forming knots and globular clusters inside a galaxy model
+export const GALSTAR_VS = `
+attribute vec4 tint;
+uniform float uDpr; uniform float uPxRad; uniform float uAlpha; uniform vec3 uEye; uniform float uCount;
+varying vec3 vColor; varying float vA; varying float vS;
+void main() {
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = 0.0;
+  vec3 e = uEye - position; float D = max(length(e), 1e-4);
+  float s = (0.0012 + 0.0042 * tint.a * tint.a * tint.a) * uPxRad / D;
+  float show = clamp(s, 0.9, 7.0);
+  // looking along the disc its dust hides most of them
+  float open = abs(e.y) / D, thin = step(abs(position.y), 0.06);
+  float seen = mix(1.0, mix(0.14, 1.0, smoothstep(0.03, 0.4, open)), thin);
+  vA = uAlpha * seen * clamp(s / show + 0.12, 0.0, 1.0) * (0.22 + 0.78 * tint.a) * smoothstep(0.004, 0.05, D);
+  vColor = tint.rgb; vS = show * uDpr;
+  gl_PointSize = vS;
+}`
